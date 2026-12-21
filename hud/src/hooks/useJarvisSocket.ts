@@ -1,223 +1,199 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { AgentState, HardwareMetrics, DeepWorkStatus, SafetyApprovalRequest, DiffPreviewData, TranscriptMessage } from '../types';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  AgentState,
+  ApprovalRequest,
+  DiffPreview,
+  FocusSession,
+  HardwareMetrics,
+  Message,
+  VoiceStatus,
+} from '../types';
 
-export function useJarvisSocket(url: string = 'ws://127.0.0.1:8765') {
+const RECONNECT_MS = 2000;
+const MAX_MESSAGES = 300;
+
+// O Electron informa a porta configurada no .env pela query string
+const port = new URLSearchParams(window.location.search).get('port') || '8765';
+const SOCKET_URL = `ws://127.0.0.1:${port}`;
+
+const newMessage = (sender: Message['sender'], text: string, id: string = crypto.randomUUID()): Message => ({
+  id,
+  sender,
+  text,
+  time: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+});
+
+export function useJarvisSocket() {
   const [isConnected, setIsConnected] = useState(false);
-  const [agentState, setAgentState] = useState<AgentState>('idle');
-  const [stateDetail, setStateDetail] = useState('');
-  const [audioVolume, setAudioVolume] = useState(0);
-  const [hardware, setHardware] = useState<HardwareMetrics>({
-    cpu_percent: 0,
-    ram_used_gb: 0,
-    ram_total_gb: 0,
-    ram_percent: 0,
-  });
-  const [deepWork, setDeepWork] = useState<DeepWorkStatus>({
-    is_active: false,
-    elapsed_seconds: 0,
-    remaining_seconds: 0,
-  });
-  const [pendingApproval, setPendingApproval] = useState<SafetyApprovalRequest | null>(null);
-  const [activeDiff, setActiveDiff] = useState<DiffPreviewData | null>(null);
-  const [messages, setMessages] = useState<TranscriptMessage[]>([]);
+  const [wasConnected, setWasConnected] = useState(false);
+  const [serverState, setServerState] = useState<AgentState>('idle');
+  const [detail, setDetail] = useState('');
+  const [hardware, setHardware] = useState<HardwareMetrics | null>(null);
+  const [focus, setFocus] = useState<FocusSession | null>(null);
+  const [voice, setVoice] = useState<VoiceStatus>({ mic_enabled: false, speech_enabled: false, wake_word: null });
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [diffs, setDiffs] = useState<DiffPreview[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [lastVaultChange, setLastVaultChange] = useState<string | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const agentStateRef = useRef<AgentState>('idle');
+  // O volume chega várias vezes por segundo: vai direto ao reator, sem renderizar o React
+  const volumeListener = useRef<(volume: number) => void>(() => {});
+
+  const addMessage = useCallback((message: Message) => {
+    setMessages((prev) =>
+      prev.some((m) => m.id === message.id) ? prev : [...prev, message].slice(-MAX_MESSAGES),
+    );
+  }, []);
 
   useEffect(() => {
-    agentStateRef.current = agentState;
-  }, [agentState]);
+    let closed = false;
+    let retry: number | undefined;
 
-  useEffect(() => {
-    const handleTestApproval = (e: any) => {
-      if (e.detail) {
-        setPendingApproval(e.detail);
-        setAgentState('awaiting_approval');
+    const handleEvent = (event: string, data: any) => {
+      switch (event) {
+        case 'STATE_UPDATE':
+          setServerState(data.state);
+          setDetail(data.detail ?? '');
+          break;
+        case 'AUDIO_METRICS':
+          volumeListener.current(data.volume);
+          break;
+        case 'TRANSCRIPT':
+          addMessage(newMessage(data.sender, data.text, data.id));
+          break;
+        case 'NOTIFICATION':
+          addMessage(newMessage(data.level, data.message));
+          break;
+        case 'SYSTEM_METRICS':
+          setHardware(data.hardware);
+          setFocus(
+            data.deep_work.is_active
+              ? {
+                  endsAt: Date.now() + data.deep_work.remaining_seconds * 1000,
+                  targetSeconds: data.deep_work.target_seconds,
+                }
+              : null,
+          );
+          break;
+        case 'VOICE_STATUS':
+          setVoice(data);
+          break;
+        case 'SAFETY_APPROVAL_REQUEST':
+          setApprovals((prev) => [
+            ...prev.filter((a) => a.ticket_id !== data.ticket_id),
+            { ...data, expiresAt: Date.now() + data.timeout_seconds * 1000 },
+          ]);
+          window.jarvisElectron?.requestAttention();
+          break;
+        case 'SAFETY_RESOLVED':
+          setApprovals((prev) => prev.filter((a) => a.ticket_id !== data.ticket_id));
+          break;
+        case 'DIFF_PREVIEW':
+          setDiffs((prev) => [...prev.filter((d) => d.diff_id !== data.diff_id), data]);
+          window.jarvisElectron?.requestAttention();
+          break;
+        case 'DIFF_RESOLVED':
+          setDiffs((prev) => prev.filter((d) => d.diff_id !== data.diff_id));
+          break;
+        case 'OBSIDIAN_UPDATE':
+          setLastVaultChange(data.path);
+          break;
       }
     };
-    window.addEventListener('jarvis-test-approval', handleTestApproval);
-    return () => window.removeEventListener('jarvis-test-approval', handleTestApproval);
-  }, []);
 
-  const connect = useCallback(() => {
-    try {
-      const ws = new WebSocket(url);
-      socketRef.current = ws;
-
-      ws.onopen = () => {
+    const connect = () => {
+      const socket = new WebSocket(SOCKET_URL);
+      socketRef.current = socket;
+      socket.onopen = () => {
+        if (closed) return;
         setIsConnected(true);
-        console.log('[HUD] Conectado ao Python Core Daemon');
+        setWasConnected(true);
       };
-
-      ws.onmessage = (event) => {
-        try {
-          const packet = JSON.parse(event.data);
-          const { event: eventType, data } = packet;
-
-          switch (eventType) {
-            case 'STATE_UPDATE':
-              setAgentState(data.state || 'idle');
-              setStateDetail(data.detail ?? '');
-              break;
-
-            case 'AUDIO_METRICS': {
-              const vol = data.volume || 0;
-              setAudioVolume(vol);
-
-              // 5. Suporte a Interrupção Imediata de Fala (Barge-in):
-              // Se o assistente estiver falando e o volume do microfone ultrapassar o threshold (vol > 15.0),
-              // muta o áudio local imediatamente e transiciona o estado para listening.
-              if (agentStateRef.current === 'speaking' && vol > 15.0) {
-                console.log('[Barge-in] Interrupção por voz do usuário detectada durante fala.');
-                if (typeof window !== 'undefined' && window.speechSynthesis) {
-                  window.speechSynthesis.cancel();
-                }
-                setAgentState('listening');
-                setStateDetail('Interrompido por fala do usuário (Barge-in)...');
-                if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-                  socketRef.current.send(JSON.stringify({
-                    event: 'USER_INPUT',
-                    data: { text: '[INTERRUPCAO_BARGE_IN]' }
-                  }));
-                }
-              }
-              break;
-            }
-
-            case 'SYSTEM_METRICS':
-              if (data.hardware) setHardware(data.hardware);
-              if (data.deep_work) setDeepWork(data.deep_work);
-              break;
-
-            case 'SAFETY_APPROVAL_REQUEST':
-              setPendingApproval(data);
-              setAgentState('awaiting_approval');
-              break;
-
-            case 'DIFF_PREVIEW':
-              setActiveDiff(data);
-              break;
-
-            case 'NOTIFICATION': {
-              const noteText = data.message || '';
-              if (noteText) {
-                const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: `sys_${Date.now()}_${Math.random().toString(36).substring(7)}`,
-                    sender: 'system',
-                    text: noteText,
-                    timestamp: time,
-                  },
-                ]);
-              }
-              break;
-            }
-
-            case 'TRANSCRIPT': {
-              const msgId = data.id || `msg_${Date.now()}_${Math.random().toString(36).substring(7)}`;
-              const text = data.text || '';
-              const sender = data.sender || 'jarvis';
-              const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-              setMessages((prev) => {
-                // Previne duplicação pelo ID
-                if (data.id && prev.some((m) => m.id === data.id)) {
-                  return prev;
-                }
-                // Previne duplicação pelo mesmo conteúdo consecutivo do mesmo remetente
-                const last = prev[prev.length - 1];
-                if (last && last.sender === sender && last.text === text) {
-                  return prev;
-                }
-                return [
-                  ...prev,
-                  {
-                    id: msgId,
-                    sender,
-                    text,
-                    timestamp: time,
-                  },
-                ];
-              });
-              break;
-            }
-
-            default:
-              break;
-          }
-        } catch (e) {
-          console.error('[HUD] Erro ao decodificar mensagem WS:', e);
-        }
+      socket.onmessage = ({ data: raw }) => {
+        if (closed) return;
+        const { event, data } = JSON.parse(raw);
+        handleEvent(event, data);
       };
-
-      ws.onclose = () => {
+      socket.onclose = () => {
+        if (closed) return;
+        // O que estava pendente é reenviado pelo servidor quando a conexão volta
         setIsConnected(false);
-        socketRef.current = null;
-        reconnectTimeoutRef.current = setTimeout(connect, 2000);
+        setServerState('idle');
+        setDetail('');
+        setHardware(null);
+        setFocus(null);
+        setApprovals([]);
+        setDiffs([]);
+        volumeListener.current(0);
+        retry = window.setTimeout(connect, RECONNECT_MS);
       };
+    };
 
-      ws.onerror = () => {
-        ws.close();
-      };
-    } catch (e) {
-      reconnectTimeoutRef.current = setTimeout(connect, 2000);
-    }
-  }, [url]);
-
-  useEffect(() => {
     connect();
     return () => {
-      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
-      if (socketRef.current) socketRef.current.close();
+      closed = true;
+      window.clearTimeout(retry);
+      socketRef.current?.close();
     };
-  }, [connect]);
+  }, [addMessage]);
 
-  const sendEvent = useCallback((event: string, data: any = {}) => {
-    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-      socketRef.current.send(JSON.stringify({ event, data }));
-    }
+  const send = useCallback((event: string, data: object = {}): boolean => {
+    if (socketRef.current?.readyState !== WebSocket.OPEN) return false;
+    socketRef.current.send(JSON.stringify({ event, data }));
+    return true;
   }, []);
 
-  const sendUserText = useCallback((text: string) => {
-    if (!text.trim()) return;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: Math.random().toString(36).substring(7),
-        sender: 'user',
-        text,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      },
-    ]);
-    sendEvent('USER_INPUT', { text });
-  }, [sendEvent]);
+  const sendText = useCallback(
+    (text: string): boolean => {
+      const trimmed = text.trim();
+      if (!trimmed || !send('USER_INPUT', { text: trimmed })) return false;
+      addMessage(newMessage('user', trimmed));
+      return true;
+    },
+    [addMessage, send],
+  );
 
-  const resolveApproval = useCallback((ticketId: string, approved: boolean) => {
-    sendEvent('SAFETY_DECISION', { ticket_id: ticketId, approved });
-    setPendingApproval(null);
-    setAgentState('idle');
-  }, [sendEvent]);
+  const decideApproval = useCallback(
+    (ticketId: string, approved: boolean) => {
+      send('SAFETY_DECISION', { ticket_id: ticketId, approved });
+      setApprovals((prev) => prev.filter((a) => a.ticket_id !== ticketId));
+    },
+    [send],
+  );
 
-  const toggleDeepWork = useCallback((enable: boolean, duration: number = 60) => {
-    sendEvent('DEEP_WORK_TOGGLE', { enable, duration });
-  }, [sendEvent]);
+  const decideDiff = useCallback(
+    (diffId: string, approved: boolean) => {
+      send('DIFF_DECISION', { diff_id: diffId, approved });
+      setDiffs((prev) => prev.filter((d) => d.diff_id !== diffId));
+    },
+    [send],
+  );
+
+  const approval = approvals[0] ?? null;
+  const diff = diffs[0] ?? null;
+  // O servidor continua "pensando" enquanto espera a decisão; quem sabe que há algo pendente é o HUD
+  const agentState: AgentState = approval || diff ? 'awaiting_approval' : serverState;
 
   return {
     isConnected,
+    /** Falso só na abertura, enquanto o núcleo ainda está subindo */
+    wasConnected,
     agentState,
-    stateDetail,
-    audioVolume,
+    detail,
     hardware,
-    deepWork,
-    pendingApproval,
-    activeDiff,
-    setActiveDiff,
+    focus,
+    voice,
+    approval,
+    diff,
     messages,
-    sendUserText,
-    resolveApproval,
-    toggleDeepWork,
+    lastVaultChange,
+    volumeListener,
+    send,
+    sendText,
+    decideApproval,
+    decideDiff,
   };
 }
+
+export type Jarvis = ReturnType<typeof useJarvisSocket>;

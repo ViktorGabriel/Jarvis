@@ -1,12 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('jarvisElectron', {
-  minimize: () => ipcRenderer.send('window-minimize'),
-  toggleMaximize: () => ipcRenderer.send('window-toggle-maximize'),
-  toggleFullscreen: () => ipcRenderer.send('window-toggle-fullscreen'),
-  close: () => ipcRenderer.send('window-close'),
   hide: () => ipcRenderer.send('window-hide'),
-  togglePin: (isPinned) => ipcRenderer.send('window-toggle-pin', isPinned),
+  togglePin: (pinned) => ipcRenderer.send('window-toggle-pin', pinned),
+  requestAttention: () => ipcRenderer.send('window-attention'),
   onWindowShown: (callback) => {
     const handler = () => callback();
     ipcRenderer.on('window-shown', handler);

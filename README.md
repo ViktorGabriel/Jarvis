@@ -1,265 +1,123 @@
-# J.A.R.V.I.S. — Just A Rather Very Intelligent System 🤖⚡
+# J.A.R.V.I.S.
 
-> **Segundo Cérebro Autônomo, Copiloto de Engenharia e Assistente Tático Desktop com Interface Holográfica em Tempo Real, integrado ao Obsidian e impulsionado pelo Google Gemini 2.5.**
+Assistente de desktop para Windows, em português, que conversa por texto e voz, cuida do seu cofre do Obsidian e ajuda no dia a dia de desenvolvimento. O raciocínio fica com o Google Gemini; as ações rodam na sua máquina, e as arriscadas só acontecem depois da sua autorização.
 
----
+![Tela principal durante uma sessão de foco](assets/screenshots/hud-preview.png)
 
-## 📸 Demonstração da Interface (HUD Desktop)
-
-| HUD Holográfico Ativo (AgentOrb 3D & Telemetria) | Travamento Preventivo de Governança |
+| Autorização de uma ação crítica | Revisão de uma alteração de arquivo |
 | :---: | :---: |
-| ![HUD Preview](assets/screenshots/hud-preview.png) | ![Governança Preview](assets/screenshots/governance-preview.png) |
+| ![Pedido de autorização](assets/screenshots/governance-preview.png) | ![Diff antes de gravar](assets/screenshots/diff-preview.png) |
 
-| Painel de Telemetria de Hardware & Workspaces |
-| :---: |
-| ![Telemetria Preview](assets/screenshots/telemetry-preview.png) |
+## Instalação
 
----
+Você precisa de Windows 10 ou 11, [Python 3.12+](https://www.python.org/downloads), [Node.js 22.12+](https://nodejs.org) e uma chave gratuita do [Google AI Studio](https://aistudio.google.com/apikey).
 
-## 🌌 Visão Geral
-
-O **J.A.R.V.I.S.** é um ecossistema de produtividade, engenharia e automação contínua projetado para desenvolvedores e pesquisadores. Ele atua como um companheiro sempre ativo na área de trabalho, conectando sua inteligência central (Python Core Daemon) a uma interface holográfica futurista flutuante (Electron + React + Three.js) e persistindo memória de longo prazo no seu cofre do **Obsidian**.
-
-### Diferenciais do Sistema:
-1. **Interface Holográfica Tática**: Janela desktop translúcida (*acrylic blur*), sem bordas tradicionais, com orquestrador de estados visuais em 3D e renderização de baixa latência.
-2. **Visualizador de Áudio Reativo (AgentOrb)**: Núcleo WebGL com 3 anéis concêntricos contra-rotativos e partículas orbitais que reagem em tempo real aos estados do assistente (`idle`, `listening`, `thinking`, `speaking`) e à amplitude da voz.
-3. **Governança & Segurança Supervisionada**: Matriz de permissões rígida que separa tarefas autônomas de baixo risco de operações críticas que exigem confirmação explícita no HUD (via teclado ou voz).
-4. **Habilidades Vivas em SOPs**: Capacidade de ler e executar Procedimentos Operacionais Padrão diretamente de arquivos Markdown no cofre, auditando cada execução passo a passo.
-5. **Telemetria de Baixo Overhead & Alertas Proativos**: Monitoramento contínuo de hardware (CPU, memória RAM, disco e top processos) com alertas visuais e sonoros antes que o sistema entre em sobrecarga.
-
----
-
-## 🏛️ Arquitetura & Governança
-
-O sistema adota uma arquitetura desacoplada e robusta orientada a eventos assíncronos:
-
-```mermaid
-graph TD
-    subgraph Frontend [HUD Desktop - Electron 33 + React 18]
-        Orb[AgentOrb Three.js]
-        GovModal[ApprovalModal Teclado & Voz]
-        Pill[ToolExecutionPill]
-        MetricsUI[SystemMetrics Widget]
-    end
-
-    subgraph Backend [Python 3.12 Core Daemon]
-        WS[JarvisServer WebSocket]
-        Brain[GeminiBrain + Function Calling]
-        Interceptor[SafetyInterceptor]
-        Telemetry[TelemetryService psutil]
-        Voice[VoiceIO sounddevice]
-    end
-
-    subgraph Obsidian [Obsidian Vault Second Brain]
-        Human["Human/ (Inbox, Journal, Projects)"]
-        Machine["Machine/ (SOPs, Workflows, Logs)"]
-    end
-
-    Backend <-->|WebSocket IPC ws://127.0.0.1:8765| Frontend
-    Backend <-->|Read / Write / Watchdog| Obsidian
-    Brain -->|Avaliação de Risco| Interceptor
-    Interceptor -->|Solicita Aprovação| GovModal
-```
-
-### 1. Separação Estrutural do Cofre (Obsidian Vault)
-O cofre local é dividido estritamente em duas camadas funcionais:
-
-- **`Human/` (Domínio Cognitivo do Usuário)**:
-  - `Human/Inbox/`: *Voice Scratchpad* para captura contínua e rápida de pensamentos, tarefas e referências ditadas.
-  - `Human/Journal/`: Ciclo diário de produtividade (`YYYY-MM-DD.md`) com planejamento matinal em blocos de tempo (*time-blocking*), herança de pendências e retrospectiva noturna.
-  - `Human/Projects/`: Notas atômicas interligadas por bi-links (`[[nota]]`) e tags contextuais.
-- **`Machine/` (Domínio Operacional do Assistente)**:
-  - `Machine/SOPs/`: Procedimentos Operacionais Padrão atômicos com frontmatter YAML e blocos executáveis.
-  - `Machine/Workflows/`: Fluxos orquestrados de múltiplos passos encadeados.
-  - `Machine/Logs/`: Logs de auditoria gerados a cada execução de rotina (`YYYY-MM-DD-sop-runs.md`).
-
-### 2. Matriz de Governança e Travamento Preventivo
-O J.A.R.V.I.S. opera sob o princípio do menor privilégio preventivo:
-
-| Nível de Autonomia | Tipo de Operação | Ferramentas / Comandos | Comportamento |
-| :--- | :--- | :--- | :--- |
-| 🟢 **Autônomo (Livre)** | Leitura e Inspeção | `git_inspect`, `get_clipboard_content`, `get_system_telemetry`, `list_available_sops` | Execução imediata (0 tokens quando há atalho determinístico). |
-| 🟢 **Autônomo (Livre)** | Testes & Verificação | `run_workspace_tests`, `pytest`, `check_service_health` | Executa no workspace ativo e reporta síntese de passed/failed. |
-| 🟢 **Autônomo (Livre)** | Registro & Notas | `capture_to_inbox`, `setup_daily_journal`, `close_daily_journal` | Grava e atualiza arquivos no cofre do Obsidian. |
-| 🔴 **Supervisionado (Bloqueio)** | Publicação Remota | `git_push_safe`, `git push` | **Trava Preventiva no HUD**. Exige `[Enter]` ou comando de voz (*"autorizado"*). |
-| 🔴 **Supervisionado (Bloqueio)** | Exclusão Destrutiva | `docker_destructive_operation` (`down -v`, `prune`, `rm`), `del /f`, `rm -rf` | **Trava Preventiva no HUD**. Exibe ticket, motivo e comando antes de executar. |
-| 🔴 **Supervisionado (Bloqueio)** | Elevação de Privilégios | `runas`, `sudo`, scripts de admin | **Trava Preventiva no HUD**. |
-
----
-
-## 🛠️ Catálogo de Ferramentas (Gemini Tools)
-
-Todas as ferramentas contam com atalhos determinísticos (`0 Tokens`) para comandos frequentes, além de integração completa com o **Gemini Function Calling SDK**:
-
-### 1. Orquestração de Ambientes de Trabalho
-- **`activate_workspace(mode: str)`**: Configura janelas, volumes de áudio, temporizadores e ferramentas táticas para 4 modos operacionais:
-  - `dev`: Abre VS Code, navegador de desenvolvimento e Spotify com áudio equilibrado.
-  - `study`: Foco em pesquisa, documentação técnica e notas do Obsidian.
-  - `deep_work`: Modo imersivo de concentração com contagem regressiva e silenciamento de distrações.
-  - `rest`: Fecha ferramentas pesadas e prepara o ambiente para descanso.
-
-### 2. Assistente de Área de Transferência
-- **`get_clipboard_content(max_length: int = 8000)`**: Inspeciona a área de transferência do Windows para depuração imediata de stacktraces e conversão de dados (ex: JSON para TypeScript).
-- **`set_clipboard_content(text: str)`**: Grava dados gerados na área de transferência com notificação sonora.
-
-### 3. Scratchpad & Journaling no Obsidian
-- **`capture_to_inbox(content: str, entry_type: str, tags: list[str])`**: Anexa notas rápidas estruturadas com timestamp no arquivo `Human/Inbox/inbox.md`.
-- **`setup_daily_journal(priorities: list[str], time_blocks: list)`**: Cria ou atualiza a Daily Note do dia (`Human/Journal/YYYY-MM-DD.md`) importando tarefas pendentes da Inbox e do dia anterior.
-- **`close_daily_journal(reflection: str, energy_rating: int)`**: Consolida o encerramento do expediente, contabilizando tarefas concluídas vs pendentes e commits realizados.
-
-### 4. Engenharia & Terminal
-- **`git_inspect(mode: str)`**: Inspeciona alterações locais (`status`, `diff`, `last_commit`, `branch`).
-- **`git_smart_commit(commit_type: str, scope: str, description: str)`**: Gera commits semânticos no padrão Conventional Commits com supervisão no HUD.
-- **`git_push_safe(remote: str, branch: str)`**: Publicação remota protegida por trava de segurança.
-- **`run_workspace_tests(command: str)`**: Detecta automaticamente a suíte de testes do projeto (`pytest`, `npm test`) e executa de forma assíncrona.
-
-### 5. Infraestrutura Docker & Conectividade
-- **`docker_inspect_services(all: bool)`**: Inspeciona containers ativos, portas expostas e tempo de atividade.
-- **`docker_manage_service(action: str, target: str)`**: Inicia, encerra ou reinicia serviços (`postgres`, `redis`, etc.).
-- **`docker_destructive_operation(action: str, target: str)`**: Operações de risco (limpeza de volumes e prune) sob supervisão de governança.
-- **`check_service_health(target: str, port: int, endpoint: str)`**: Mede latência em milissegundos e integridade de sockets TCP e rotas HTTP (`GET /health`).
-
-### 6. Habilidades Vivas em SOPs
-- **`list_available_sops(category: str, query: str)`**: Lista o catálogo de procedimentos em `Machine/SOPs/` e workflows em `Machine/Workflows/`.
-- **`execute_sop(sop_name: str, dry_run: bool)`**: Executa rotinas sequenciais passo a passo com suporte a simulação (*dry run*), travas de governança em passos críticos e auditoria detalhada em `Machine/Logs/`.
-
-### 7. Telemetria de Hardware
-- **`get_system_telemetry(metric: str)`**: Coleta uso de CPU (núcleos lógicos e físicos), memória RAM (utilizada/livre), ocupação do disco do sistema e os 5 processos que mais consom recursos.
-- **Monitoramento Proativo em Background**: Alertas imediatos caso a RAM ultrapasse 88%, CPU atinja 90% contínuo ou o disco tenha menos de 10 GB livres (com debounce de 60 segundos).
-
----
-
-## 💻 Stack Tecnológica
-
-### Backend (Python Core Daemon)
-- **Runtime**: Python 3.12 (64-bit)
-- **Concorrência & IPC**: `asyncio`, `websockets` (servidor IPC local em `ws://127.0.0.1:8765`)
-- **Inteligência Artificial**: `google-genai` SDK — Gemini 2.5 Flash (primário) com cascata de contingência para Gemini 2.5 Pro contra erros de pico (503/429)
-- **Automação Windows**: `psutil` (telemetria e processos), `pyperclip` (clipboard), `ctypes` (Win32 user32), `winsound` / `sounddevice` (áudio e feedback sonoro)
-- **Testes Automatizados**: `pytest 9.1`, `pytest-anyio`, `unittest.mock` (36 testes com 100% de aprovação)
-
-### Frontend (HUD Desktop)
-- **Runtime Nativo**: Electron 34 / 33 com IPC seguro via `contextBridge` e `preload.cjs` (sem expor `ipcRenderer`)
-- **SPA Framework**: React 18 + TypeScript + Vite 6
-- **Visualizador 3D**: Three.js (WebGL com shaders holográficos, anéis segmentados, wireframes icosaédricos, partículas orbitais e descarte de memória)
-- **Estilização**: Tailwind CSS com paleta Stark Neon, scanlines de CRT e *Cyber Glassmorphism* (`backdrop-blur-2xl`)
-- **Áudio & Reconhecimento**: Web Speech API (`webkitSpeechRecognition` para confirmação mãos-livres) e cancelamento imediato de fala (*Barge-in*)
-
----
-
-## ⚙️ Configuração & Instalação
-
-### Pré-requisitos
-- **Windows 10 ou 11**
-- **Python 3.12+** instalado e adicionado ao PATH
-- **Node.js 20+** e **npm**
-- Cofre do **Obsidian** instalado localmente (opcional, pasta criada por padrão)
-
-### 1. Clonar o Repositório
-```bash
+```powershell
 git clone https://github.com/ViktorGabriel/Jarvis.git
 cd Jarvis
-```
-
-### 2. Configurar o Ambiente Python
-```powershell
-# Criação do ambiente virtual
-python -m venv venv
-
-# Ativação do ambiente
-.\venv\Scripts\Activate.ps1
-
-# Instalação das dependências
-pip install -r core/requirements.txt
-```
-
-### 3. Configurar Variáveis de Ambiente
-Copie o modelo de variáveis de ambiente e configure suas credenciais no arquivo `.env`:
-```powershell
-copy .env.example .env
-```
-
-Edite o arquivo `.env`:
-```env
-# Chave da API do Google AI Studio (Gemini 2.5)
-GEMINI_API_KEY=sua_chave_do_gemini_aqui
-
-# Caminho absoluto do seu cofre do Obsidian
-OBSIDIAN_VAULT_PATH=C:/Users/Viktor/Documents/Obsidian
-
-# Host e Porta do Servidor WebSocket IPC
-WS_HOST=127.0.0.1
-WS_PORT=8765
-```
-
-### 4. Instalar Dependências do HUD
-```powershell
-cd hud
-npm install
-cd ..
-```
-
----
-
-## 🚀 Como Executar
-
-### Opção 1: Inicializador Rápido de Comando Único
-Execute o script de inicialização que sobe o Core Daemon e o HUD simultaneamente:
-```powershell
 .\start.bat
 ```
 
-### Opção 2: Inicialização Separada por Terminais
+Na primeira vez, o `start.bat` cria o ambiente Python, instala as dependências e abre o `.env` para você colar a `GEMINI_API_KEY`. Nas seguintes, ele só compila a interface e abre o Jarvis.
 
-**Terminal 1 — Core Daemon (Python)**:
-```powershell
-.\venv\Scripts\python core\main.py
-```
+O HUD inicia o núcleo Python, religa o núcleo se ele cair e o encerra ao sair. Fechar a janela só a esconde: para sair de vez, use **Sair** no ícone da bandeja.
 
-**Terminal 2 — HUD Desktop (Electron + Vite)**:
-```powershell
-cd hud
-npm run start
-```
+## Como usar
 
----
+- **Por texto:** escreva no campo da conversa. `Enter` envia e `Shift+Enter` quebra a linha.
+- **Por voz:** diga "Jarvis" e o pedido. Por 15 segundos depois de cada resposta, dá para continuar sem repetir o nome.
+- **Interromper:** `Esc`, o botão Interromper, ou falar por cima da resposta.
 
-## ⌨️ Atalhos do HUD Desktop
+O reator mostra o que está acontecendo. As 60 marcas externas contam a sessão de foco, as bobinas acompanham o volume do microfone, o ouro indica trabalho em andamento, e o vermelho indica que ele espera uma decisão sua.
 
-| Atalho | Contexto | Ação |
+| Atalho | Ação |
+| :--- | :--- |
+| `Ctrl+Shift+J` | Mostra ou esconde a janela, de qualquer programa |
+| `Esc` | Interrompe a tarefa em andamento; parado, esconde a janela; num diálogo, recusa |
+| `F11` | Tela cheia |
+
+### O que dá para pedir
+
+| Área | Exemplos |
+| :--- | :--- |
+| Ambiente de trabalho | "Ativar modo estudo", "Sessão de foco de 50 minutos", "Volume em 30", "Pausar música", "Abrir o VS Code" |
+| Obsidian | "Anote na inbox: revisar a API", "Me ajude a planejar o dia", "O que eu escrevi sobre Docker?", "Fechar o dia" |
+| Código | "O que foi alterado?", "Rode os testes", "Mude o título do README", "Faça o commit", "Faça o push" |
+| Infraestrutura | "Status dos containers", "O Postgres está respondendo?", "Reinicie o Redis" |
+| Rotinas | "Quais procedimentos você conhece?", "Simular procedimento limpeza-ambiente" |
+| Computador | "Como está o computador?", "O que está consumindo memória?", "Explique o erro que eu copiei" |
+
+Os pedidos frequentes são resolvidos por atalhos locais, sem chamar o Gemini. Os modos de trabalho ficam em [`core/system/workspaces.json`](core/system/workspaces.json).
+
+## O que precisa de autorização
+
+| Sem perguntar | Com autorização no HUD ou por voz |
+| :--- | :--- |
+| Ler arquivos, Git, containers e telemetria | `git commit` e `git push` |
+| Rodar a suíte de testes | Gravar qualquer arquivo do projeto (você vê o diff antes) |
+| Criar e atualizar notas no cofre | Apagar arquivos, volumes ou containers |
+| Abrir programas e controlar mídia | Comandos de administrador ou código baixado da internet |
+
+- Sem resposta em 2 minutos, o pedido é recusado.
+- `Enter` não aprova nada por acidente: é preciso clicar em **Autorizar** ou levar o foco até o botão.
+- Por voz, só vale a frase inteira ("autorizado", "pode executar"). "Não autorizado" recusa.
+- `.env`, `.git` e arquivos de chave nunca são lidos nem alterados.
+- O núcleo só aceita conexões locais vindas do próprio HUD. Uma página aberta no navegador não consegue comandá-lo.
+
+## Configuração (`.env`)
+
+| Variável | Padrão | Para que serve |
 | :--- | :--- | :--- |
-| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>J</kbd> | Global no SO | Alterna visibilidade do HUD e dá foco prioritário ao campo de digitação. |
-| <kbd>Esc</kbd> | Fora de modais | Oculta a janela do HUD instantaneamente sem encerrar o processo de fundo. |
-| <kbd>Esc</kbd> | No Modal de Governança | **Cancela/Rejeita** a operação crítica imediatamente. |
-| <kbd>Enter</kbd> | No Modal de Governança | **Autoriza** a execução do comando imediatamente. |
-| **Voz: "autorizado"** | No Modal de Governança | Confirmação por voz via Web Speech API (mãos-livres). |
-| **Voz: "cancelar"** | No Modal de Governança | Rejeição por voz via Web Speech API. |
-| **Voz durante fala** | No estado `speaking` | **Barge-in**: Interrompe a saída de áudio instantaneamente ao detectar a voz do usuário. |
+| `GEMINI_API_KEY` | | Chave do Google AI Studio. Sem ela, só os atalhos locais funcionam |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Modelo principal; se falhar, outros são tentados |
+| `GEMINI_TIMEOUT` | `25` | Limite em segundos por chamada |
+| `OBSIDIAN_VAULT_PATH` | `./vault` | Pasta do seu cofre |
+| `MIC_ENABLED` | `1` | Microfone ligado ao abrir |
+| `SPEECH_ENABLED` | `1` | Respostas em voz alta ao abrir |
+| `SPEECH_VOICE` | `Daniel` | Parte do nome de uma voz instalada no Windows |
+| `WAKE_WORD` | `jarvis` | Palavra de ativação; `off` atende a qualquer frase |
+| `WS_HOST`, `WS_PORT` | `127.0.0.1`, `8765` | Endereço do núcleo |
 
----
+**Privacidade e cota:** com o microfone ligado, cada frase captada é enviada ao Gemini para transcrição, inclusive as que não eram para o Jarvis. É a transcrição que revela se a palavra de ativação foi dita. Isso também consome a cota gratuita. Se preferir, use `MIC_ENABLED=0` e ligue o microfone pelo botão quando precisar.
 
-## 🧪 Validação e Testes Automatizados
+## Como funciona
 
-O projeto conta com uma suíte de testes automatizados com cobertura completa para governança, Obsidian, Git, Docker, SOPs e telemetria:
-
-```powershell
-# Executar suíte completa de testes
-.\venv\Scripts\pytest tests/ -v
+```mermaid
+graph LR
+    HUD["HUD<br/>Electron, React, TypeScript"] <-->|WebSocket local| Core["Núcleo<br/>Python, asyncio"]
+    Core --> Brain["Atalhos locais e Gemini"]
+    Core --> Voice["Microfone e voz do Windows"]
+    Brain --> Tools["Ferramentas"]
+    Tools --> Vault["Cofre do Obsidian"]
+    Tools --> System["Git, Docker, testes, Windows"]
+    Tools -->|ação crítica| Gate["Autorização"]
+    Gate --> HUD
 ```
 
-Resultado da validação do sistema:
-```text
-============================= 36 passed in 10.33s =============================
-```
+| Pasta | Conteúdo |
+| :--- | :--- |
+| `core/api` | Servidor WebSocket e protocolo de eventos |
+| `core/brain` | Atalhos (`intents.py`), ferramentas (`tools.py`), Gemini (`live_client.py`) e voz |
+| `core/governance` | Regras de risco e pedidos de autorização |
+| `core/engineering` | Git, Docker, testes e alterações de arquivo |
+| `core/obsidian` | Cofre, diário, busca e procedimentos |
+| `core/system` | Programas, volume, foco e telemetria |
+| `hud` | Interface e janela |
 
-Para validar a compilação de produção do HUD:
+No cofre, `Human/` guarda as suas notas (Inbox, Journal, Projects) e `Machine/` guarda os procedimentos executáveis (SOPs, Workflows) e os registros de cada execução (Logs).
+
+## Desenvolvimento
+
 ```powershell
+# Testes do núcleo: não abrem programas nem tocam no seu cofre
+.\venv\Scripts\python -m pytest tests
+
+# Interface com recarregamento automático (também inicia o núcleo)
 cd hud
+npm run dev
+
+# Checagem de tipos e build de produção
 npm run build
 ```
 
----
-
-## 📜 Licença
-
-Desenvolvido para fins de pesquisa, produtividade e engenharia de software avançada. Código aberto sob a licença [MIT](LICENSE).
+Se algo não responder, veja `logs/jarvis.log`.

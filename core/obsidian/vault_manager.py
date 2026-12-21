@@ -26,9 +26,21 @@ class ObsidianVaultManager:
         for s in subdirs:
             s.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def daily_note_path() -> str:
+        return f"Human/Journal/{datetime.now():%Y-%m-%d}.md"
+
+    def _resolve(self, relative_path: str) -> Path:
+        """Impede que um caminho com `..` ou absoluto saia do cofre."""
+        root = self.vault_path.resolve()
+        target = (root / relative_path).resolve()
+        if not target.is_relative_to(root):
+            raise PermissionError(f"Caminho fora do cofre: {relative_path}")
+        return target
+
     def write_note(self, relative_path: str, content: str, append: bool = False) -> Path:
         """Cria ou atualiza uma nota no cofre."""
-        target = self.vault_path / relative_path
+        target = self._resolve(relative_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = "a" if append else "w"
         with open(target, mode, encoding="utf-8") as f:
@@ -37,11 +49,8 @@ class ObsidianVaultManager:
 
     def read_note(self, relative_path: str) -> Optional[str]:
         """Lê o conteúdo de uma nota do cofre."""
-        target = self.vault_path / relative_path
-        if target.exists() and target.is_file():
-            with open(target, "r", encoding="utf-8") as f:
-                return f.read()
-        return None
+        target = self._resolve(relative_path)
+        return target.read_text(encoding="utf-8", errors="replace") if target.is_file() else None
 
     def list_notes(self, subfolder: Optional[str] = None) -> List[Dict[str, str]]:
         """Lista todas as notas markdown na pasta especificada ou em todo o cofre."""
@@ -51,6 +60,8 @@ class ObsidianVaultManager:
             return notes
         for p in base.rglob("*.md"):
             rel = p.relative_to(self.vault_path).as_posix()
+            if any(part.startswith(".") for part in rel.split("/")):
+                continue  # .obsidian, .trash
             notes.append({
                 "title": p.stem,
                 "path": rel,
@@ -144,12 +155,3 @@ type: atomic-note
             "line": line.strip(),
             "reply": default_reply
         }
-
-    def append_inbox_thought(self, text: str, source: str = "quick_capture") -> Path:
-        """Adiciona pensamento rápido ao Human/Inbox legado."""
-        today = datetime.now().strftime("%Y-%m-%d")
-        filename = f"Inbox-{today}.md"
-        rel_path = f"Human/Inbox/{filename}"
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        entry = f"\n- **[{timestamp}]** ({source}): {text}"
-        return self.write_note(rel_path, entry, append=True)

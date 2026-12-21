@@ -1,7 +1,8 @@
 import logging
 import os
 import time
-from typing import Dict, List, Optional, Any
+from collections import deque
+from typing import Deque, Dict, List, Optional, Any
 import psutil
 
 logger = logging.getLogger("TelemetryService")
@@ -13,7 +14,8 @@ class TelemetryService:
     RAM_THRESHOLD_PERCENT = 88.0
     CPU_THRESHOLD_PERCENT = 90.0
     DISK_FREE_THRESHOLD_GB = 10.0
-    ALERT_COOLDOWN_SECONDS = 60.0
+    ALERT_COOLDOWN_SECONDS = 600.0
+    CPU_SUSTAINED_SAMPLES = 5  # um pico isolado de CPU não é alerta
 
     def __init__(self):
         self.last_alert_time: float = 0.0
@@ -22,8 +24,29 @@ class TelemetryService:
         self._top_procs_cache: List[Dict[str, Any]] = []
         self._last_procs_scan: float = 0.0
         self._procs_cache_ttl: float = 4.0
-        # Inicializa medidor de CPU sem bloquear
-        psutil.cpu_percent(interval=None)
+        self._cpu_value: float = psutil.cpu_percent(interval=None)
+        self._cpu_sampled_at: float = time.time()
+        self._cpu_history: Deque[float] = deque(maxlen=self.CPU_SUSTAINED_SAMPLES)
+
+    def _sample_cpu(self) -> float:
+        """Uso de CPU. O psutil mede desde a última chamada, e janelas curtas dão valores falsos."""
+        if not self._cpu_history:
+            # A primeira leitura do psutil é sempre 0: mede de verdade antes de responder
+            self._cpu_value = psutil.cpu_percent(interval=0.3)
+            self._cpu_sampled_at = time.time()
+            self._cpu_history.append(self._cpu_value)
+            return self._cpu_value
+        now = time.time()
+        if now - self._cpu_sampled_at >= 1.0:
+            self._cpu_value = psutil.cpu_percent(interval=None)
+            self._cpu_sampled_at = now
+            self._cpu_history.append(self._cpu_value)
+        return self._cpu_value
+
+    def _sustained_cpu(self) -> float:
+        if len(self._cpu_history) < self.CPU_SUSTAINED_SAMPLES:
+            return 0.0
+        return round(sum(self._cpu_history) / len(self._cpu_history), 1)
 
     def get_top_processes(self, limit: int = 5) -> List[Dict[str, Any]]:
         """Identifica os processos que mais consom memoria RAM e processamento com cache inteligente."""
@@ -32,6 +55,7 @@ class TelemetryService:
             return self._top_procs_cache[:limit]
 
         processes = []
+        cores = psutil.cpu_count(logical=True) or 1
         for p in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info", "memory_percent"]):
             try:
                 info = p.info
@@ -42,7 +66,7 @@ class TelemetryService:
                 mem_info = info.get("memory_info")
                 rss_bytes = mem_info.rss if mem_info else 0
                 mem_mb = round(rss_bytes / (1024 * 1024), 1)
-                cpu_p = round(info.get("cpu_percent") or 0.0, 1)
+                cpu_p = round((info.get("cpu_percent") or 0.0) / cores, 1)
 
                 processes.append({
                     "pid": info.get("pid"),
@@ -67,7 +91,7 @@ class TelemetryService:
         m_type = (metric_type or "summary").lower().strip()
 
         # 1. CPU
-        cpu_p = psutil.cpu_percent(interval=None)
+        cpu_p = self._sample_cpu()
         cpu_count = psutil.cpu_count(logical=True) or 1
         cpu_physical = psutil.cpu_count(logical=False) or cpu_count
 
@@ -98,7 +122,7 @@ class TelemetryService:
         top_procs = self.get_top_processes(limit=5) if m_type in ["summary", "top_processes"] else []
 
         # 5. Deteccao de alertas de sobrecarga
-        alert_info = self._check_alerts(cpu_p, ram_p, disk_free, top_procs)
+        alert_info = self._check_alerts(self._sustained_cpu(), ram_p, disk_free, top_procs)
 
         # 6. Sintese para voz
         reply = self._build_voice_reply(m_type, cpu_p, ram_p, disk_free, top_procs, alert_info)

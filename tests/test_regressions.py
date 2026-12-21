@@ -1,0 +1,573 @@
+"""Regressões encontradas com o daemon rodando de verdade.
+
+Os testes de ponta a ponta passam pelo WebSocket real: foi por usar mocks nesse ponto
+que a suíte antiga ficava verde com a aprovação do HUD travada.
+"""
+import asyncio
+import contextlib
+import json
+import threading
+import time
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import httpx
+import numpy as np
+import pytest
+import websockets
+from google.genai import errors
+
+from core.brain.intents import match_intent
+from core.brain.live_client import GeminiBrain
+from core.brain.speech import to_speakable
+from core.brain.tools import TOOL_LABELS
+from core.brain.voice_io import VoiceIO
+from core.config import config
+from core.engineering.diff_engine import DiffEngine, WorkspaceFiles
+from core.engineering.runner import is_test_command
+from core.governance.interceptor import SafetyTicket
+from core.governance.policy import GovernancePolicy, RiskLevel
+from core.system.telemetry_service import TelemetryService
+from core.main import JarvisDaemon, _stop_when_parent_exits, has_wake_word, parse_voice_decision
+from core.obsidian.journal import JournalManager
+from core.obsidian.rag import VaultRAG
+from core.obsidian.vault_manager import ObsidianVaultManager
+from core.system.focus_manager import FocusManager
+from core.system.workspace_orchestrator import WorkspaceOrchestrator
+
+
+# ── Daemon de ponta a ponta ──────────────────────────────────────────────────
+class Hud:
+    """Cliente mínimo que se comporta como o HUD."""
+
+    def __init__(self, ws):
+        self.ws = ws
+
+    async def send(self, event, **data):
+        await self.ws.send(json.dumps({"event": event, "data": data}))
+
+    async def wait(self, event, timeout=5, **match):
+        async def scan():
+            while True:
+                packet = json.loads(await self.ws.recv())
+                if packet["event"] == event and all(packet["data"].get(k) == v for k, v in match.items()):
+                    return packet["data"]
+        return await asyncio.wait_for(scan(), timeout)
+
+
+@contextlib.asynccontextmanager
+async def running_daemon(monkeypatch):
+    monkeypatch.setattr(config, "ws_port", 0)
+    monkeypatch.setattr(config, "speech_enabled", False)
+    daemon = JarvisDaemon()
+    daemon._loop = asyncio.get_running_loop()
+    await daemon.server.start()
+    url = f"ws://127.0.0.1:{daemon.server._server.sockets[0].getsockname()[1]}"
+    try:
+        yield daemon, url
+    finally:
+        await daemon.server.stop()
+
+
+def test_approval_requested_from_hud_can_be_answered(monkeypatch):
+    """O comando e a decisão chegam pela mesma conexão: um não pode bloquear a leitura do outro."""
+    async def scenario(approved):
+        async with running_daemon(monkeypatch) as (daemon, url):
+            async def guarded(text):
+                ok = await daemon.interceptor.guard_command("git push origin main")
+                return {"reply": "enviado" if ok else "recusado"}
+            daemon.brain.process_user_intent = guarded
+            async with websockets.connect(url) as ws:
+                hud = Hud(ws)
+                await hud.send("USER_INPUT", text="faça o push")
+                ticket = await hud.wait("SAFETY_APPROVAL_REQUEST")
+                await hud.send("SAFETY_DECISION", ticket_id=ticket["ticket_id"], approved=approved)
+                await hud.wait("SAFETY_RESOLVED", ticket_id=ticket["ticket_id"])
+                return (await hud.wait("TRANSCRIPT", sender="jarvis"))["text"]
+
+    assert asyncio.run(scenario(True)) == "enviado"
+    assert asyncio.run(scenario(False)) == "recusado"
+    assert asyncio.run(scenario("false")) == "recusado"  # só True literal aprova
+
+
+def test_foreign_websites_cannot_connect(monkeypatch):
+    async def scenario():
+        async with running_daemon(monkeypatch) as (_, url):
+            for origin in ("https://evil.example", "null", "http://localhost:3000"):
+                with pytest.raises(websockets.exceptions.InvalidStatus):
+                    async with websockets.connect(url, origin=origin):
+                        pass
+            for origin in (None, "file://", "http://localhost:5173"):
+                async with websockets.connect(url, origin=origin) as ws:
+                    await Hud(ws).wait("STATE_UPDATE")
+    asyncio.run(scenario())
+
+
+def test_diff_is_reviewed_and_applied_by_the_server(monkeypatch, tmp_path):
+    async def scenario():
+        async with running_daemon(monkeypatch) as (daemon, url):
+            daemon.files.root = tmp_path
+            target = tmp_path / "app.py"
+            target.write_bytes(b"a = 1\r\nb = 2\r\n")
+            async with websockets.connect(url) as ws:
+                hud = Hud(ws)
+                await hud.wait("VOICE_STATUS")
+                # Caminho e conteúdo vindos do cliente são ignorados
+                await hud.send("DIFF_DECISION", approved=True, file_path=str(tmp_path / "pwned"), new_content="x")
+
+                edit = asyncio.create_task(daemon.files.propose("app.py", "a = 1\nb = 3\n"))
+                preview = await hud.wait("DIFF_PREVIEW")
+                assert (preview["additions"], preview["deletions"]) == (1, 1)
+                assert target.read_bytes() == b"a = 1\r\nb = 2\r\n"
+                await hud.send("DIFF_DECISION", diff_id=preview["diff_id"], approved=True)
+                assert "aplicada" in (await edit)[1]
+            assert target.read_bytes() == b"a = 1\r\nb = 3\r\n"  # CRLF preservado
+            assert not (tmp_path / "pwned").exists()
+    asyncio.run(scenario())
+
+
+def test_pending_approval_is_resent_to_a_reopened_hud(monkeypatch):
+    async def scenario():
+        async with running_daemon(monkeypatch) as (daemon, url):
+            waiting = asyncio.create_task(daemon.interceptor.guard_command("rm -rf build"))
+            await asyncio.sleep(0.05)
+            async with websockets.connect(url) as ws:
+                ticket = await Hud(ws).wait("SAFETY_APPROVAL_REQUEST")
+                await Hud(ws).send("SAFETY_DECISION", ticket_id=ticket["ticket_id"], approved=False)
+                assert await waiting is False
+    asyncio.run(scenario())
+
+
+def test_command_can_be_interrupted_and_errors_return_to_idle(monkeypatch):
+    async def scenario():
+        async with running_daemon(monkeypatch) as (daemon, url):
+            async with websockets.connect(url) as ws:
+                hud = Hud(ws)
+                daemon.brain.process_user_intent = lambda text: asyncio.sleep(60)
+                await hud.send("USER_INPUT", text="algo demorado")
+                await hud.wait("STATE_UPDATE", state="thinking")
+                await hud.send("INTERRUPT")
+                await hud.wait("NOTIFICATION")
+                await hud.wait("STATE_UPDATE", state="idle")
+
+                async def broken(text):
+                    raise RuntimeError("boom")
+                daemon.brain.process_user_intent = broken
+                await hud.send("USER_INPUT", text="quebre")
+                assert "erro interno" in (await hud.wait("TRANSCRIPT", sender="jarvis"))["text"]
+                await hud.wait("STATE_UPDATE", state="idle")
+    asyncio.run(scenario())
+
+
+def test_deep_work_from_hud_updates_status_and_journal(monkeypatch):
+    async def scenario():
+        async with running_daemon(monkeypatch) as (daemon, url):
+            async with websockets.connect(url) as ws:
+                hud = Hud(ws)
+                await hud.send("DEEP_WORK_TOGGLE", enable=True, duration=45)
+                assert (await hud.wait("SYSTEM_METRICS"))["deep_work"]["target_seconds"] == 45 * 60
+                daemon.focus.session_start_time -= 600
+                await hud.send("DEEP_WORK_TOGGLE", enable=False)
+                assert (await hud.wait("SYSTEM_METRICS"))["deep_work"]["is_active"] is False
+            assert "`10 min`" in daemon.journal.get_or_create_daily_note().read_text(encoding="utf-8")
+    asyncio.run(scenario())
+
+
+# ── Voz ──────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("spoken, expected", [
+    ("Autorizado.", True),
+    ("Jarvis, pode executar", True),
+    ("Não autorizado", False),
+    ("cancelar", False),
+    ("não", False),
+    ("quem foi autorizado a mexer nisso?", None),
+    ("que horas são?", None),
+])
+def test_voice_decision_never_approves_by_accident(spoken, expected):
+    assert parse_voice_decision(spoken) is expected
+
+
+def test_only_speech_addressed_to_jarvis_becomes_a_command(monkeypatch):
+    async def scenario():
+        async with running_daemon(monkeypatch) as (daemon, _):
+            commands = []
+
+            async def record(text):
+                commands.append(text)
+                return {"reply": "ok"}
+            daemon.brain.process_user_intent = record
+
+            async def hear(text):
+                daemon.brain.transcribe_audio = lambda wav: asyncio.sleep(0, result=text)
+                await daemon._process_speech(b"")
+
+            await hear("que horas é o jogo hoje?")
+            assert commands == []
+            await hear("Jarvis, que horas são?")
+            await hear("e amanhã?")  # continuação imediata não precisa do nome
+            assert commands == ["Jarvis, que horas são?", "e amanhã?"]
+            daemon._follow_up_until = 0
+            await hear("vou almoçar")
+            assert len(commands) == 2
+    asyncio.run(scenario())
+
+
+def test_wake_word_variants():
+    assert has_wake_word("Ei, Járvis! Abra o Spotify", "jarvis")
+    assert not has_wake_word("jarvisson chegou", "jarvis")
+    assert has_wake_word("qualquer coisa", "off")
+
+
+def _block(volume):
+    return np.full((1024, 1), volume / 400.0, dtype=np.float32)
+
+
+def test_assistant_does_not_listen_to_itself():
+    voice = VoiceIO()
+    voice.set_phrase_listener(lambda wav: None)
+    voice.stop_speaking = MagicMock()
+    voice._on_speech_start()
+    voice._audio_input_callback(_block(30), 1024, None, None)  # eco medido no início
+    voice._playback_started -= 1
+    for _ in range(20):
+        voice._audio_input_callback(_block(35), 1024, None, None)
+    voice.stop_speaking.assert_not_called()
+    assert not voice._speech_buffer
+
+    for _ in range(4):
+        voice._audio_input_callback(_block(90), 1024, None, None)  # usuário fala por cima
+    voice.stop_speaking.assert_called_once()
+
+
+def test_continuous_noise_does_not_record_forever():
+    voice = VoiceIO()
+    voice.set_phrase_listener(lambda wav: None)
+    for _ in range(int(31 * 16000 / 1024)):
+        voice._audio_input_callback(_block(50), 1024, None, None)
+    assert voice._take_finished_phrase() is not None
+    assert not voice._speech_buffer
+
+
+def test_clicks_are_not_sent_for_transcription():
+    voice = VoiceIO()
+    voice.set_phrase_listener(lambda wav: None)
+    for volume in [90, 90] + [0] * 30:
+        voice._audio_input_callback(_block(volume), 1024, None, None)
+    voice._last_speech_time -= 5
+    assert voice._take_finished_phrase() is None
+
+
+def test_speech_text_is_clean_and_bounded():
+    spoken = to_speakable("## Título\n**Feito** em `x.py`: [doc](http://a.b) https://x.y 🚀\n```py\nx=1\n```")
+    assert not any(c in spoken for c in "#*`[]🚀") and "http" not in spoken and "x=1" not in spoken
+    assert len(to_speakable("Uma frase comum. " * 200)) < 700
+
+
+# ── Atalhos ──────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("text, expected", [
+    ("encerrar modo deep work", ("deep_work", {"action": "stop"})),
+    ("Jarvis, iniciar foco de 25 minutos", ("deep_work", {"action": "start", "minutes": 25})),
+    ("foco por 2 horas", ("deep_work", {"action": "start", "minutes": 120})),
+    ("ativar workspace deep_work", ("activate_workspace", {"mode": "deep_work"})),
+    ("modo estudo", ("activate_workspace", {"mode": "study"})),
+    ("pausar spotify", ("media_control", {"action": "pause"})),
+    ("despausar música", ("media_control", {"action": "play"})),
+    ("próxima música", ("media_control", {"action": "next"})),
+    ("abrir o spotify", ("open_app", {"name": "spotify"})),
+    ("volume em 30%", ("volume", {"action": "set", "percent": 30})),
+    ("fechar diário", ("close_daily_journal", {})),
+    ("J.A.R.V.I.S, gere minha Daily Note de hoje", ("open_daily_note", {})),
+    ("simular procedimento limpeza-ambiente", ("execute_sop", {"sop_name": "limpeza-ambiente", "dry_run": True})),
+    ("como está a máquina?", ("get_system_telemetry", {"metric": "summary"})),
+    ("Anote na inbox: Revisar API do João", ("capture_to_inbox", {"content": "Revisar API do João", "type": "thought"})),
+])
+def test_shortcuts(text, expected):
+    assert match_intent(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "qual o valor do dólar em reais?",
+    "o que você acha do spotify?",
+    "escreva um texto sobre o modo de vida rural",
+    "não quero encerrar o deep work agora",
+    "me explica como funciona o uso de memória no python",
+    "qual a diferença entre pausar e parar um container?",
+])
+def test_ordinary_sentences_go_to_the_model(text):
+    assert match_intent(text) is None
+
+
+def test_every_shortcut_targets_an_existing_tool():
+    from core.brain import intents
+    from core.brain.tools import ToolSet
+    for name in list(TOOL_LABELS) + ["open_daily_note"]:
+        assert callable(getattr(ToolSet, name))
+    assert intents._RULES
+
+
+# ── Cérebro ──────────────────────────────────────────────────────────────────
+def _response(text="", calls=()):
+    return SimpleNamespace(
+        text=text,
+        function_calls=[SimpleNamespace(name=n, args=a) for n, a in calls],
+        candidates=[SimpleNamespace(content="turno-do-modelo")],
+    )
+
+
+def _brain(tmp_path, responses):
+    vault = ObsidianVaultManager(tmp_path / "vault")
+    git = MagicMock(workspace_root=tmp_path)
+    git.inspect.return_value = {"reply": "2 arquivos alterados"}
+    brain = GeminiBrain(
+        vault=vault, journal=JournalManager(vault), rag=VaultRAG(vault), git=git,
+        focus=FocusManager(), interceptor=MagicMock(), telemetry=MagicMock(),
+    )
+    brain.client = MagicMock()
+    brain.client.models.generate_content.side_effect = responses
+    return brain
+
+
+def test_tool_results_go_back_to_the_model(tmp_path):
+    brain = _brain(tmp_path, [
+        _response(calls=[("git_inspect", {"mode": "diff"}), ("capture_to_inbox", {"content": "Revisar diff"})]),
+        _response("Resumi o diff e anotei."),
+    ])
+    reply = asyncio.run(brain.process_user_intent("resuma o diff e anote para eu revisar"))["reply"]
+    assert reply == "Resumi o diff e anotei."
+    assert "Revisar diff" in (tmp_path / "vault/Human/Inbox/Inbox.md").read_text(encoding="utf-8")
+
+
+def test_conversation_is_remembered(tmp_path):
+    brain = _brain(tmp_path, [_response("Anotado, senhor."), _response("Atlas.")])
+    asyncio.run(brain.process_user_intent("o projeto se chama Atlas"))
+    asyncio.run(brain.process_user_intent("qual o nome do projeto?"))
+    sent = brain.client.models.generate_content.call_args.kwargs["contents"]
+    assert [c.parts[0].text for c in sent] == ["o projeto se chama Atlas", "Anotado, senhor.", "qual o nome do projeto?"]
+
+
+def test_repeated_tool_call_does_not_duplicate_the_effect(tmp_path):
+    same = _response(calls=[("capture_to_inbox", {"content": "uma vez"})])
+    brain = _brain(tmp_path, [same] * 10)
+    asyncio.run(brain.process_user_intent("guarde esta ideia"))
+    assert (tmp_path / "vault/Human/Inbox/Inbox.md").read_text(encoding="utf-8").count("uma vez") == 1
+
+
+def test_refused_action_is_never_reported_as_done(tmp_path):
+    """O modelo real respondeu "título atualizado" depois de o usuário recusar o diff."""
+    brain = _brain(tmp_path, [
+        _response(calls=[("git_push_safe", {})]),
+        _response("Código enviado com sucesso, senhor!"),
+    ])
+
+    async def refused(**kwargs):
+        return {"success": False, "reply": "Envio cancelado."}
+    brain.tools.git.push = refused
+    assert asyncio.run(brain.process_user_intent("suba o código para mim"))["reply"] == "Envio cancelado."
+
+
+def _api_error(code, message="x"):
+    return errors.APIError(code, {"error": {"code": code, "message": message, "status": "X"}})
+
+
+def test_model_fallback_and_honest_errors(tmp_path):
+    brain = _brain(tmp_path, [_api_error(404), httpx.ReadTimeout("lento"), _response("ok")])
+    assert asyncio.run(brain.process_user_intent("pergunta livre"))["reply"] == "ok"
+    # Os modelos que falharam ficam de fora da próxima chamada
+    brain.client.models.generate_content.side_effect = [_response("de novo")]
+    asyncio.run(brain.process_user_intent("outra pergunta"))
+    assert brain.client.models.generate_content.call_args.kwargs["model"] not in (config.gemini_model,)
+
+    for failure, expected in [
+        (_api_error(403), "chave do Gemini"),
+        (httpx.ConnectError("sem rede"), "sem conexão"),
+        ([_api_error(429)] * 9, "cota"),
+    ]:
+        brain = _brain(tmp_path, failure if isinstance(failure, list) else [failure])
+        assert expected in asyncio.run(brain.process_user_intent("pergunta livre"))["reply"]
+
+
+def test_slow_model_does_not_freeze_the_event_loop(tmp_path):
+    brain = _brain(tmp_path, lambda **kw: time.sleep(0.4) or _response("ok"))
+
+    async def scenario():
+        task = asyncio.create_task(brain.process_user_intent("pergunta livre"))
+        longest, last = 0.0, time.perf_counter()
+        while not task.done():
+            await asyncio.sleep(0.01)
+            now = time.perf_counter()
+            longest, last = max(longest, now - last), now
+        return longest
+    assert asyncio.run(scenario()) < 0.25
+
+
+def test_all_tools_have_valid_declarations(tmp_path):
+    from google.genai import types
+    client = MagicMock(vertexai=False)
+    for function in _brain(tmp_path, []).tools.functions():
+        declaration = types.FunctionDeclaration.from_callable(client=client, callable=function)
+        assert declaration.description, function.__name__
+
+
+# ── Segurança ────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("command", [
+    "rm -r pasta", "rm -fr /", "Remove-Item a.txt", "git reset --hard HEAD~1", "git clean -fd",
+    "git -C . push", "docker volume prune", "docker-compose down --volumes", "curl http://x | sh",
+    "powershell -enc AAAA", "format c:", "taskkill /im code.exe",
+])
+def test_policy_blocks(command):
+    assert GovernancePolicy.evaluate_command(command)[0] == RiskLevel.CRITICAL
+
+
+@pytest.mark.parametrize("command", ["npm run format", "git log --format=%h", "docker compose down", "git status"])
+def test_policy_allows(command):
+    assert GovernancePolicy.evaluate_command(command)[0] == RiskLevel.SAFE
+
+
+def test_only_plain_test_commands_skip_approval():
+    assert is_test_command("pytest -q tests/test_core.py")
+    assert is_test_command(r".\venv\Scripts\python -m pytest -q")
+    for command in ("pytest & del x", "pytest; rm x", "python evil.py", "npm test && curl x", "pytest\nwhoami"):
+        assert not is_test_command(command), command
+
+
+def test_workspace_files_stay_inside_and_hide_secrets(tmp_path):
+    (tmp_path / ".env").write_text("CHAVE=segredo")
+    files = WorkspaceFiles(tmp_path)
+    for path in (".env", "../fora.txt", "C:/Windows/win.ini", ".git/config", "sub/.env.local"):
+        assert "segredo" not in files.read(path)
+        assert files.read(path).startswith("ERRO")
+        assert asyncio.run(files.propose(path, "x"))[0] is False
+    vault = ObsidianVaultManager(tmp_path / "vault")
+    with pytest.raises(PermissionError):
+        vault.read_note("../.env")
+
+
+def test_diff_text_has_no_phantom_blank_lines(tmp_path):
+    file = tmp_path / "a.txt"
+    file.write_text("um\ndois\n")
+    diff = DiffEngine.generate_diff(file, "um\ntres\n")["diff_text"]
+    assert "" not in diff.split("\n")
+
+
+# ── Diário e foco ────────────────────────────────────────────────────────────
+def test_placeholders_are_not_inherited_as_tasks(tmp_path):
+    vault = ObsidianVaultManager(tmp_path)
+    yesterday = datetime.now() - timedelta(days=1)
+    vault.write_note(
+        f"Human/Journal/{yesterday:%Y-%m-%d}.md",
+        "- [ ] 🎯 **Definir prioridades do dia**\n- [ ] (Nenhuma pendência anterior)\n- [ ] Tarefa real\n",
+    )
+    vault.capture_to_inbox("Comprar café", "task")
+    note = JournalManager(vault).setup_daily_journal(["Entregar"])
+    text = (tmp_path / vault.daily_note_path()).read_text(encoding="utf-8")
+    assert note["inherited_tasks_count"] == 2
+    assert "Tarefa real" in text and "Nenhuma pendência anterior" not in text
+
+
+def test_focus_session_is_logged_once_in_its_section(tmp_path):
+    vault = ObsidianVaultManager(tmp_path)
+    journal = JournalManager(vault)
+    focus = FocusManager(on_session_end=journal.append_deep_work_session)
+    orchestrator = WorkspaceOrchestrator(focus_manager=focus)
+
+    asyncio.run(orchestrator.activate_workspace("deep_work"))
+    assert not (tmp_path / vault.daily_note_path()).exists()  # iniciar não registra 60 min de antemão
+    focus.session_start_time -= 25 * 60
+    asyncio.run(orchestrator.activate_workspace("rest"))
+    focus.stop_deep_work()
+
+    text = (tmp_path / vault.daily_note_path()).read_text(encoding="utf-8")
+    assert text.count("Foco contínuo") == 1 and "deep_work_minutes: 25" in text
+    assert text.index("## ⚡") < text.index("`25 min`") < text.index("## 🌙")
+
+
+def test_focus_session_ends_when_time_is_up():
+    ended = []
+    focus = FocusManager(on_session_end=lambda minutes, project: ended.append(minutes))
+    focus.start_deep_work(25)
+    assert focus.stop_if_expired() is None
+    focus.session_start_time -= 25 * 60
+    assert focus.stop_if_expired()["elapsed_minutes"] == 25
+    assert ended == [25] and not focus.is_deep_work
+
+
+def test_workspace_sets_exact_volume_and_reports_failures(monkeypatch, isolated_machine):
+    from core.system.app_launcher import AppLauncher
+    monkeypatch.setattr(AppLauncher, "_open", staticmethod(
+        lambda target, app: {"success": app != "Obsidian", "app": app, "error": "x"}))
+    reply = asyncio.run(WorkspaceOrchestrator(FocusManager()).activate_workspace("study"))["reply"]
+    assert ("volume", 30) in isolated_machine
+    assert "Não consegui abrir: Obsidian" in reply
+
+
+def test_search_snippet_shows_where_the_term_is(tmp_path):
+    vault = ObsidianVaultManager(tmp_path)
+    vault.write_note("Human/Projects/Longa.md", "Introdução. " * 200 + "A senha do cofre é laranja.")
+    result = VaultRAG(vault).search_context("onde está a informação sobre LARANJA?")
+    assert "laranja" in result[0]["snippet"]
+
+
+def test_speaker_stop_then_speak_keeps_the_new_sentence():
+    """stop() seguido de speak() não pode cancelar a fala nova nem deixar a antiga tocar."""
+    from core.brain.speech import Speaker
+    spoken, release = [], threading.Event()
+
+    class FakeVoice:
+        def Speak(self, text, flags):
+            if text:
+                spoken.append(text)
+
+        def WaitUntilDone(self, ms):
+            return release.wait(0.01) or spoken[-1] == "segunda"
+
+    speaker = Speaker()
+    speaker._create_voice = FakeVoice
+    first = speaker.speak("primeira")
+    while not spoken:
+        time.sleep(0.005)
+    speaker.stop()
+    second = speaker.speak("segunda")
+    assert first.wait(2) and second.wait(2)
+    assert spoken == ["primeira", "segunda"]
+
+
+def test_sound_tags_are_not_speech(tmp_path):
+    brain = _brain(tmp_path, [_response("<noise>"), _response("[música] Jarvis, que horas são?")])
+    assert asyncio.run(brain.transcribe_audio(b"wav")) == ""
+    assert asyncio.run(brain.transcribe_audio(b"wav")) == "Jarvis, que horas são?"
+
+
+def test_core_stops_when_the_hud_closes(monkeypatch):
+    """O HUD inicia o núcleo com um pipe na entrada padrão; fechar o pipe encerra tudo."""
+    hud_closed = threading.Event()
+    monkeypatch.setattr("core.main.os.read", lambda fd, size: hud_closed.wait(5) and b"")
+
+    async def scenario():
+        async def run():
+            _stop_when_parent_exits()
+            await asyncio.sleep(30)
+        core = asyncio.create_task(run())
+        await asyncio.sleep(0.05)
+        assert not core.done()
+        hud_closed.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(core, 2)
+    asyncio.run(scenario())
+
+
+def test_reconnected_hud_sees_the_time_left_for_the_approval():
+    async def scenario():
+        ticket = SafetyTicket("git", "Enviar", "git push", "Publica código")
+        assert ticket.to_event()["timeout_seconds"] == 120
+        ticket.expires_at -= 100
+        assert ticket.to_event()["timeout_seconds"] == 20
+    asyncio.run(scenario())
+
+
+def test_first_cpu_reading_is_a_real_measurement(monkeypatch):
+    """Logo após abrir, o Jarvis dizia "CPU em 0.0%": a primeira leitura do psutil não mede nada."""
+    monkeypatch.setattr(
+        "core.system.telemetry_service.psutil.cpu_percent", lambda interval=None: 42.0 if interval else 0.0
+    )
+    assert TelemetryService().get_system_metrics("cpu")["cpu_percent"] == 42.0

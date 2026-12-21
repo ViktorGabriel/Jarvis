@@ -1,33 +1,55 @@
 import io
+import logging
+import threading
 import time
 import wave
+from collections import deque
+from typing import Callable, Deque, List, Optional
+
 import numpy as np
 import sounddevice as sd
-from typing import Callable, Optional, List
-import threading
-import logging
+
+from core.brain.speech import Speaker
 
 logger = logging.getLogger("VoiceIO")
 
+BLOCK_SIZE = 1024
+SPEECH_THRESHOLD = 12.0      # volume (0-100) que conta como fala
+SILENCE_SECONDS = 1.1        # silêncio que encerra a frase
+MIN_VOICED_SECONDS = 0.35    # som acima do limiar; descarta cliques e batidas
+MAX_PHRASE_SECONDS = 30.0    # evita gravar ruído contínuo para sempre
+ECHO_TAIL_SECONDS = 0.35     # reverberação da própria voz após falar
+
+
 class VoiceIO:
-    def __init__(self, sample_rate: int = 16000, on_audio_chunk: Optional[Callable[[bytes], None]] = None):
+    """Dona do microfone e do alto-falante, para que o assistente não ouça a si mesmo."""
+
+    def __init__(self, sample_rate: int = 16000, voice_name: str = "Daniel"):
         self.sample_rate = sample_rate
-        self.on_audio_chunk = on_audio_chunk
         self.on_volume_level: Optional[Callable[[float], None]] = None
         self.on_phrase_recorded: Optional[Callable[[bytes], None]] = None
+        self.on_barge_in: Optional[Callable[[], None]] = None
+
         self.is_recording = False
         self.is_playing = False
-        self._stream: Optional[sd.InputStream] = None
-        self._playback_thread: Optional[threading.Thread] = None
-        self._stop_playback = threading.Event()
+        self.speaker = Speaker(voice_name)
+        self.speaker.on_start = self._on_speech_start
+        self.speaker.on_end = self._on_speech_end
 
-        # Detecção de Atividade Vocal (VAD) e buffer de fala
+        self._stream: Optional[sd.InputStream] = None
         self._speech_buffer: List[bytes] = []
+        self._pre_roll: Deque[bytes] = deque(maxlen=5)  # ~0,3 s antes do limiar
         self._is_speaking_active = False
+        self._voiced_blocks = 0
         self._last_speech_time = 0.0
         self._speech_lock = threading.Lock()
-        self._speech_monitor_thread: Optional[threading.Thread] = None
         self._stop_monitor = threading.Event()
+
+        self._playback_started = 0.0
+        self._playback_ended = 0.0
+        self._echo_level = 0.0
+        self._loud_blocks = 0
+        self._interrupted = False
 
     def set_volume_listener(self, callback: Callable[[float], None]):
         self.on_volume_level = callback
@@ -35,8 +57,41 @@ class VoiceIO:
     def set_phrase_listener(self, callback: Callable[[bytes], None]):
         self.on_phrase_recorded = callback
 
+    # ── Fala do assistente ───────────────────────────────────────────────────
+    def _on_speech_start(self):
+        self._playback_started = time.time()
+        self._echo_level = 0.0
+        self._loud_blocks = 0
+        self._interrupted = False
+        self.is_playing = True
+        with self._speech_lock:
+            self._reset_phrase()
+
+    def _on_speech_end(self):
+        # Após um barge-in o usuário já está falando: não descarta o começo da frase dele
+        self._playback_ended = 0.0 if self._interrupted else time.time()
+        self.is_playing = False
+
+    def speak(self, text: str) -> threading.Event:
+        return self.speaker.speak(text)
+
+    def stop_speaking(self):
+        self.speaker.stop()
+
+    def _detect_barge_in(self, vol: float) -> bool:
+        """Fala do usuário por cima do assistente: bem acima do eco medido nas caixas de som."""
+        if time.time() - self._playback_started < 0.6:
+            self._echo_level = max(self._echo_level, vol)
+            return False
+        if vol > max(20.0, self._echo_level * 2.0):
+            self._loud_blocks += 1
+        else:
+            self._loud_blocks = 0
+            self._echo_level = max(vol, self._echo_level * 0.98)
+        return self._loud_blocks >= 4
+
+    # ── Captura do microfone ─────────────────────────────────────────────────
     def _pcm_to_wav(self, pcm_data: bytes) -> bytes:
-        """Codifica bytes PCM 16-bit mono em formato WAV padrão em memória."""
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
             wf.setnchannels(1)
@@ -45,113 +100,101 @@ class VoiceIO:
             wf.writeframes(pcm_data)
         return buf.getvalue()
 
+    def _reset_phrase(self):
+        self._speech_buffer.clear()
+        self._pre_roll.clear()
+        self._voiced_blocks = 0
+        self._is_speaking_active = False
+
+    def _take_finished_phrase(self) -> Optional[bytes]:
+        """Devolve o WAV da frase se ela terminou; senão None."""
+        with self._speech_lock:
+            if not self._is_speaking_active:
+                return None
+            size = sum(len(b) for b in self._speech_buffer)
+            seconds = size / (self.sample_rate * 2)
+            silence = time.time() - self._last_speech_time
+            if silence <= SILENCE_SECONDS and seconds < MAX_PHRASE_SECONDS:
+                return None
+            pcm = b"".join(self._speech_buffer)
+            voiced_seconds = self._voiced_blocks * BLOCK_SIZE / self.sample_rate
+            self._reset_phrase()
+        return self._pcm_to_wav(pcm) if voiced_seconds >= MIN_VOICED_SECONDS else None
+
     def _monitor_silence(self):
-        """Thread em segundo plano que monitora o fim da frase por silêncio após fala."""
-        while not self._stop_monitor.is_set():
-            time.sleep(0.15)
-            phrase_wav = None
-            with self._speech_lock:
-                # Se o usuário estava falando e agora há mais de 1.1s de silêncio
-                if self._is_speaking_active and (time.time() - self._last_speech_time > 1.1):
-                    total_pcm = b"".join(self._speech_buffer)
-                    self._speech_buffer.clear()
-                    self._is_speaking_active = False
-
-                    # Mínimo de ~0.7 segundos de áudio capturado (16000 * 2 * 0.7 = 22400 bytes)
-                    if len(total_pcm) >= 22400:
-                        phrase_wav = self._pcm_to_wav(total_pcm)
-
-            if phrase_wav and self.on_phrase_recorded:
+        while not self._stop_monitor.wait(0.15):
+            phrase = self._take_finished_phrase()
+            if phrase and self.on_phrase_recorded:
                 try:
-                    self.on_phrase_recorded(phrase_wav)
-                except Exception as e:
-                    logger.error(f"Erro ao disparar callback de áudio vocal: {e}")
+                    self.on_phrase_recorded(phrase)
+                except Exception:
+                    logger.exception("Erro ao despachar frase capturada")
 
     def _audio_input_callback(self, indata, frames, time_info, status):
         if status:
-            logger.warning(f"Status do microfone: {status}")
+            logger.debug(f"Status do microfone: {status}")
 
-        # Calcula o nível de volume RMS (0.0 a 100.0) para alimentar a animação do HUD
-        rms = np.sqrt(np.mean(indata**2))
+        rms = np.sqrt(np.mean(indata ** 2))
         vol = min(100.0, float(rms * 400.0))
-
         if self.on_volume_level:
             self.on_volume_level(vol)
 
-        # Se houver áudio sendo tocado e o usuário falar alto (Barge-in / Interrupção)
-        if self.is_playing and vol > 15.0:
-            logger.info("Barge-in detectado! Interrompendo fala do J.A.R.V.I.S.")
-            self.stop_speaking()
-
-        # Converte float32 para int16 PCM
-        pcm16 = (indata * 32767).astype(np.int16).tobytes()
-
-        if self.on_audio_chunk:
-            self.on_audio_chunk(pcm16)
-
-        # Detecção de Atividade Vocal (VAD)
-        if self.on_phrase_recorded:
-            with self._speech_lock:
-                if vol > 12.0:
-                    self._speech_buffer.append(pcm16)
-                    self._is_speaking_active = True
-                    self._last_speech_time = time.time()
-                elif self._is_speaking_active:
-                    # Anexa quadros subsequentes enquanto aguarda o limiar de silêncio
-                    self._speech_buffer.append(pcm16)
-
-    def start_listening(self):
-        if self.is_recording:
+        if self.is_playing:
+            if self._detect_barge_in(vol):
+                logger.info("Barge-in detectado: interrompendo a fala.")
+                self._loud_blocks = 0
+                self._interrupted = True
+                self.stop_speaking()
+                if self.on_barge_in:
+                    self.on_barge_in()
             return
+        if time.time() - self._playback_ended < ECHO_TAIL_SECONDS or not self.on_phrase_recorded:
+            return
+
+        pcm16 = (np.clip(indata, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
+        with self._speech_lock:
+            if vol > SPEECH_THRESHOLD:
+                if not self._is_speaking_active:
+                    self._speech_buffer.extend(self._pre_roll)
+                    self._pre_roll.clear()
+                self._is_speaking_active = True
+                self._voiced_blocks += 1
+                self._last_speech_time = time.time()
+            if self._is_speaking_active:
+                self._speech_buffer.append(pcm16)
+            else:
+                self._pre_roll.append(pcm16)
+
+    def start_listening(self) -> bool:
+        if self.is_recording:
+            return True
         try:
             self._stream = sd.InputStream(
                 samplerate=self.sample_rate,
                 channels=1,
                 dtype="float32",
                 callback=self._audio_input_callback,
-                blocksize=1024
+                blocksize=BLOCK_SIZE,
             )
             self._stream.start()
-            self.is_recording = True
-
-            # Inicia thread monitora de VAD
-            self._stop_monitor.clear()
-            self._speech_monitor_thread = threading.Thread(target=self._monitor_silence, daemon=True)
-            self._speech_monitor_thread.start()
-
-            logger.info("Captação de voz ativa (microfone ouvindo).")
         except Exception as e:
-            logger.error(f"Erro ao inicializar microfone com sounddevice: {e}")
+            logger.error(f"Microfone indisponível: {e}")
+            self._stream = None
+            return False
+        self.is_recording = True
+        self._stop_monitor = threading.Event()
+        threading.Thread(target=self._monitor_silence, name="vad", daemon=True).start()
+        logger.info("Microfone ativo.")
+        return True
 
     def stop_listening(self):
+        """Libera o microfone de verdade: o Windows deixa de mostrá-lo em uso."""
         self._stop_monitor.set()
-        if self._stream and self.is_recording:
+        self.is_recording = False
+        if self._stream:
             self._stream.stop()
             self._stream.close()
-            self.is_recording = False
-
-    def play_pcm_audio(self, pcm_bytes: bytes, sample_rate: int = 24000):
-        """Reproduz áudio PCM retornado pelo Gemini Live com capacidade de cancelamento imediato."""
-        self.stop_speaking()
-        self._stop_playback.clear()
-        self.is_playing = True
-
-        def _worker():
-            try:
-                audio_data = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-                sd.play(audio_data, samplerate=sample_rate)
-                sd.wait()
-            except Exception as e:
-                logger.error(f"Erro na reprodução de áudio: {e}")
-            finally:
-                self.is_playing = False
-
-        self._playback_thread = threading.Thread(target=_worker, daemon=True)
-        self._playback_thread.start()
-
-    def stop_speaking(self):
-        """Cancela instantaneamente qualquer fala ativa do assistente."""
-        if self.is_playing:
-            self._stop_playback.set()
-            sd.stop()
-            self.is_playing = False
+            self._stream = None
+        with self._speech_lock:
+            self._reset_phrase()
+        logger.info("Microfone desligado.")

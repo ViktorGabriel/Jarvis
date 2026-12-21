@@ -1,12 +1,36 @@
 import asyncio
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, Any, Optional
 
+# Comandos de teste que o modelo pode rodar sem pedir aprovação
+_TEST_COMMAND = re.compile(
+    r"(?:(?:\.[\\/])?venv[\\/]Scripts[\\/])?(?:python(?:\.exe)?[ ]+-m[ ]+)?"
+    r"(?:pytest|unittest|npm[ ]+(?:run[ ]+)?test|npx[ ]+(?:vitest|jest|tsc)|flake8|ruff[ ]+check)"
+    r"(?:[ ]+[\w\-./\\:=]+)*",
+    re.IGNORECASE,
+)
+
+
+def is_test_command(cmd: str) -> bool:
+    return bool(_TEST_COMMAND.fullmatch(cmd.strip()))
+
+
+def workspace_env() -> dict:
+    """Ambiente com o venv ativo no PATH, para que `pytest` e `python` sejam os do projeto."""
+    env = os.environ.copy()
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
 class TestAndLintRunner:
+    __test__ = False  # o nome começa com "Test", mas não é um caso do pytest
+
     @staticmethod
     def auto_detect_test_command(cwd: Path) -> str:
         """Detecta automaticamente o comando de teste apropriado inspecionando o workspace."""
@@ -38,17 +62,17 @@ class TestAndLintRunner:
         return clean
 
     @staticmethod
-    async def run_command_async(cmd: str, cwd: Path, timeout: int = 30) -> Dict[str, Any]:
+    async def run_command_async(cmd: str, cwd: Path, timeout: int = 180) -> Dict[str, Any]:
         """Executa um comando no terminal com timeout e sanitização direcionado ao cwd do workspace."""
         clean_cmd = TestAndLintRunner.sanitize_command(cmd)
         try:
             process = await asyncio.create_subprocess_shell(
                 clean_cmd,
                 cwd=str(cwd),
+                env=workspace_env(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            # Timeout configurável (padrão 30s)
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=float(timeout))
             return {
                 "command": clean_cmd,
@@ -82,7 +106,7 @@ class TestAndLintRunner:
             }
 
     @staticmethod
-    async def run_tests_with_summary(cmd: Optional[str] = None, cwd: Optional[Path] = None, timeout: int = 30) -> Dict[str, Any]:
+    async def run_tests_with_summary(cmd: Optional[str] = None, cwd: Optional[Path] = None, timeout: int = 180) -> Dict[str, Any]:
         """Executa a suite de testes e gera um resumo executivo em 1-2 frases para voz."""
         active_cwd = cwd or Path.cwd()
         actual_cmd = cmd or TestAndLintRunner.auto_detect_test_command(active_cwd)
@@ -105,13 +129,13 @@ class TestAndLintRunner:
 
         if res["success"]:
             if passed_count > 0:
-                reply = f"Suíte de testes executada com sucesso. {passed_count} teste{'s' if passed_count > 1 else ''} passaram."
+                reply = f"Suíte de testes executada com sucesso. {passed_count} teste{'s passaram' if passed_count > 1 else ' passou'}."
             else:
                 reply = "Suíte de testes executada com sucesso. Todos os testes passaram, senhor."
         else:
             if failed_count > 0:
-                reply = f"Atenção, senhor: {failed_count} teste{'s' if failed_count > 1 else ''} falharam na suíte."
-            elif "timeout" in res["stderr"].lower():
+                reply = f"Atenção, senhor: {failed_count} teste{'s falharam' if failed_count > 1 else ' falhou'} na suíte."
+            elif "tempo limite" in res["stderr"]:
                 reply = f"A execução dos testes foi interrompida após exceder o limite de {timeout} segundos."
             else:
                 first_err = res["stderr"].strip().splitlines()[-1] if res["stderr"].strip() else "Verifique o log de saída no terminal."
@@ -125,22 +149,3 @@ class TestAndLintRunner:
             "output": output[:3000],  # Trunca para proteger tokens
             "reply": reply
         }
-
-    @staticmethod
-    async def check_docker_status() -> Dict[str, Any]:
-        """Verifica o status dos containers Docker locais."""
-        try:
-            proc = await asyncio.create_subprocess_shell(
-                "docker ps --format \"table {{.Names}}\\t{{.Status}}\\t{{.Ports}}\"",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await proc.communicate()
-            if proc.returncode == 0:
-                return {
-                    "running": True,
-                    "containers": stdout.decode("utf-8", errors="replace").strip()
-                }
-            return {"running": False, "error": stderr.decode("utf-8", errors="replace").strip()}
-        except Exception as e:
-            return {"running": False, "error": str(e)}

@@ -1,11 +1,13 @@
-google-genai>=0.1.1
-websockets>=13.0
+google-genai>=2.0
+httpx>=0.28
+websockets>=15.0
 watchdog>=5.0.0
 psutil>=6.0.0
 pydantic>=2.8.0
 python-dotenv>=1.0.1
 sounddevice>=0.5.0
 numpy>=2.0.0
-requests>=2.32.0
-pycaw>=20240210
+pycaw>=20251023
+comtypes>=1.4.0
 pyperclip>=1.8.0
+pytest>=8.0
