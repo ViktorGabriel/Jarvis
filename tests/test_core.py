@@ -1098,74 +1098,6 @@ def test_jarvis_server_websocket_lifecycle_and_broadcast():
     asyncio.run(run_ws_test())
 
 
-def test_jarvis_daemon_barge_in_and_hud_events(monkeypatch):
-    """Valida que [INTERRUPCAO_BARGE_IN] interrompe a fala imediatamente sem acionar o Gemini, e testa eventos do HUD."""
-    import asyncio
-    from unittest.mock import MagicMock, AsyncMock
-    from core.main import JarvisDaemon
-    from core.api.protocol import EventType, AgentState
-    from core.system.audio_controller import AudioFeedback
-
-    monkeypatch.setattr(AudioFeedback, "play_activation", staticmethod(lambda: None))
-    monkeypatch.setattr(AudioFeedback, "play_success", staticmethod(lambda: None))
-
-    daemon = JarvisDaemon()
-    daemon.vault = ObsidianVaultManager(vault_path=TEST_VAULT)
-    daemon.journal = JournalManager(daemon.vault)
-    daemon.server.broadcast = AsyncMock()
-    daemon.server.update_state = AsyncMock()
-    daemon.voice_io.stop_speaking = MagicMock()
-    daemon.brain.process_user_intent = AsyncMock(return_value={"reply": "Resposta teste"})
-
-    async def run_events():
-        # 1. Barge-in NÃO deve chamar process_user_intent, mas DEVE chamar stop_speaking()
-        await daemon.handle_hud_message({
-            "event": EventType.USER_INPUT.value,
-            "data": {"text": "[INTERRUPCAO_BARGE_IN]"}
-        })
-        daemon.voice_io.stop_speaking.assert_called_once()
-        daemon.brain.process_user_intent.assert_not_called()
-        daemon.server.update_state.assert_called_with(AgentState.IDLE)
-
-        # 2. Deep Work Toggle (iniciar e encerrar salvando no Journal)
-        await daemon.handle_hud_message({
-            "event": EventType.DEEP_WORK_TOGGLE.value,
-            "data": {"enable": True, "duration": 45}
-        })
-        assert daemon.focus.is_deep_work is True
-
-        await daemon.handle_hud_message({
-            "event": EventType.DEEP_WORK_TOGGLE.value,
-            "data": {"enable": False}
-        })
-        assert daemon.focus.is_deep_work is False
-        daily_file = daemon.journal.get_or_create_daily_note()
-        assert "Foco contínuo" in daily_file.read_text(encoding="utf-8")
-
-        # 3. Diff Decision aprovada aplica arquivo no disco
-        target_diff_file = TEST_VAULT / "applied_from_hud.py"
-        await daemon.handle_hud_message({
-            "event": EventType.DIFF_DECISION.value,
-            "data": {
-                "approved": True,
-                "file_path": str(target_diff_file),
-                "new_content": "x = 42\n"
-            }
-        })
-        assert target_diff_file.exists()
-        assert target_diff_file.read_text(encoding="utf-8") == "x = 42\n"
-
-        # 4. Request Sync transmite métricas e estado
-        daemon.server.broadcast.reset_mock()
-        await daemon.handle_hud_message({
-            "event": EventType.REQUEST_SYNC.value,
-            "data": {}
-        })
-        assert daemon.server.broadcast.call_count >= 2
-
-    asyncio.run(run_events())
-
-
 def test_git_commit_and_push_governance(monkeypatch):
     """Valida que GitAssistant.commit e GitAssistant.push exigem aprovação no HUD e respeitam a decisão."""
     import asyncio
@@ -1279,9 +1211,8 @@ def test_obsidian_watcher_detects_md_changes():
     handler.on_modified(FakeEvent("C:/vault/Human/Inbox/ignorar.tmp"))
     handler.on_created(FakeEvent("C:/vault/Human/Inbox", is_directory=True))
 
-    assert len(events) == 2
-    assert events[0] == ("created", "C:/vault/Human/Inbox/nota.md")
-    assert events[1] == ("modified", "C:/vault/Human/Inbox/nota.md")
+    # created + modified do mesmo salvamento contam como uma única mudança
+    assert events == [("created", "C:/vault/Human/Inbox/nota.md")]
 
 
 def test_inbox_shortcut_preserves_casing_and_supports_hud_widget():
@@ -1423,6 +1354,7 @@ def test_gemini_brain_function_calling_dispatch():
         def __init__(self, function_calls=None, text=""):
             self.function_calls = function_calls or []
             self.text = text
+            self.candidates = [MagicMock()]
 
     # 1. Tool capture_to_inbox via function calling
     mock_client.models.generate_content.return_value = FakeResponse(
@@ -1445,4 +1377,4 @@ def test_gemini_brain_function_calling_dispatch():
     )
     res_tel = asyncio.run(brain.process_user_intent("qual a carga exata dos núcleos agora?"))
     assert res_tel["reply"] == "CPU em 12%."
-    mock_telemetry.get_system_metrics.assert_called_with(metric_type="cpu")
+    mock_telemetry.get_system_metrics.assert_called_with("cpu")

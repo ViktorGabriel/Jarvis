@@ -1,4 +1,4 @@
-﻿"""
+"""
 clipboard_manager.py
 Gerenciador de area de transferencia do sistema operacional.
 Utiliza pyperclip (cross-platform) com fallback para PowerShell no Windows.

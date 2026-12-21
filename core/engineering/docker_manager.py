@@ -210,7 +210,7 @@ class DockerManager:
                 }
 
         logger.info(f"Executando comando Docker: {' '.join(cmd)}")
-        code, out, err = self._run_cmd(cmd, timeout=30)
+        code, out, err = self._run_cmd(cmd, timeout=180)  # pode baixar imagens
         if code == 0:
             target_desc = f"'{target_clean}'" if target_clean and target_clean.lower() != "all" else "do projeto"
             action_pt = {"start": "inicializados", "stop": "finalizados", "restart": "reiniciados"}.get(act_clean, act_clean)
@@ -310,7 +310,7 @@ class DockerManager:
             }
 
         logger.info(f"Operacao autorizada pelo usuario. Executando: {cmd_str}")
-        code, out, err = self._run_cmd(cmd, timeout=30)
+        code, out, err = await asyncio.to_thread(self._run_cmd, cmd, timeout=180)
         if code == 0:
             return {
                 "success": True,

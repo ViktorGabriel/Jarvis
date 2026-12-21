@@ -1,158 +1,118 @@
-import json
 import asyncio
+import json
 import logging
 from pathlib import Path
-from typing import Dict, Any, Optional, List
-from enum import Enum
-from core.config import config
+from typing import Any, Dict, Optional
+
+from core.config import BASE_DIR, config
 from core.system.app_launcher import AppLauncher
-from core.system.focus_manager import FocusManager
 from core.system.audio_controller import AudioFeedback
-from core.obsidian.journal import JournalManager
+from core.system.focus_manager import FocusManager
 
 logger = logging.getLogger("WorkspaceOrchestrator")
 
-class WorkspaceMode(str, Enum):
-    DEV = "dev"
-    STUDY = "study"
-    DEEP_WORK = "deep_work"
-    REST = "rest"
-
 CONFIG_FILE = Path(__file__).resolve().parent / "workspaces.json"
 
+# Sinônimos naturais (já normalizados: minúsculos e sem acento)
+MODE_ALIASES = {
+    "dev": "dev",
+    "desenvolvimento": "dev",
+    "programacao": "dev",
+    "programar": "dev",
+    "codar": "dev",
+    "codigo": "dev",
+    "study": "study",
+    "estudo": "study",
+    "estudos": "study",
+    "estudar": "study",
+    "pesquisa": "study",
+    "deep_work": "deep_work",
+    "deep work": "deep_work",
+    "foco": "deep_work",
+    "foco total": "deep_work",
+    "foco profundo": "deep_work",
+    "rest": "rest",
+    "descanso": "rest",
+    "descansar": "rest",
+    "pausa": "rest",
+}
+
+
 class WorkspaceOrchestrator:
-    def __init__(self, focus_manager: FocusManager, journal_manager: Optional[JournalManager] = None):
+    def __init__(self, focus_manager: FocusManager, workspace_root: Path = BASE_DIR):
         self.focus_manager = focus_manager
-        self.journal_manager = journal_manager
+        self.workspace_root = workspace_root
         self.profiles = self._load_profiles()
 
-    def _load_profiles(self) -> Dict[str, Any]:
-        """Carrega perfis de workspaces.json com fallback seguro."""
-        if CONFIG_FILE.exists():
-            try:
-                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception as e:
-                logger.error(f"Erro ao carregar workspaces.json: {e}")
-        
-        # Fallback padrão
-        return {
-            "dev": {
-                "name": "Desenvolvimento",
-                "apps": ["vscode", "browser", "spotify"],
-                "urls": ["http://localhost:5173"],
-                "speech_reply": "Protocolo de desenvolvimento ativado. Ambiente de engenharia pronto, senhor."
-            },
-            "study": {
-                "name": "Estudo",
-                "apps": ["obsidian", "browser"],
-                "speech_reply": "Modo de estudo iniciado. Cofre do Obsidian pronto, senhor."
-            },
-            "deep_work": {
-                "name": "Deep Work",
-                "apps": ["vscode", "obsidian"],
-                "deep_work": True,
-                "deep_work_minutes": 60,
-                "speech_reply": "Modo Deep Work iniciado. Foco tático ativado por 60 minutos."
-            },
-            "rest": {
-                "name": "Descanso",
-                "apps": ["spotify"],
-                "stop_deep_work": True,
-                "speech_reply": "Ambiente de trabalho recolhido. Tenha um bom descanso, senhor."
-            }
-        }
-
-    async def _launch_app_task(self, app_name: str, profile: Dict[str, Any]) -> Dict[str, Any]:
-        """Executa a inicialização de um app de forma assíncrona e resiliente."""
+    @staticmethod
+    def _load_profiles() -> Dict[str, Any]:
         try:
-            name = app_name.lower().strip()
-            if name == "vscode":
-                return AppLauncher.launch_vscode()
-            elif name == "obsidian":
-                return AppLauncher.launch_obsidian(str(config.obsidian_vault_path))
-            elif name == "spotify":
-                res = AppLauncher.launch_spotify()
-                if profile.get("spotify_action") == "play":
-                    await asyncio.sleep(1.0)
-                    AppLauncher.media_play_pause()
-                elif profile.get("spotify_action") == "pause":
-                    AppLauncher.media_play_pause()
-                return res
-            elif name == "browser":
-                urls = profile.get("urls", ["https://google.com"])
-                for url in urls:
-                    AppLauncher.launch_browser(url)
-                    await asyncio.sleep(0.3)
-                return {"success": True, "app": "Browser", "urls": urls}
-            elif name == "terminal":
-                return AppLauncher.launch_terminal()
-            else:
-                return {"success": False, "app": app_name, "error": "App desconhecido"}
-        except Exception as e:
-            logger.warning(f"Exceção ao disparar app '{app_name}': {e}")
-            return {"success": False, "app": app_name, "error": str(e)}
+            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            logger.error(f"Erro ao carregar workspaces.json: {e}")
+            return {}
+
+    async def _launch(self, app_name: str, profile: Dict[str, Any]) -> Dict[str, Any]:
+        name = app_name.lower().strip()
+        if name == "vscode":
+            return await asyncio.to_thread(AppLauncher.launch_vscode, str(self.workspace_root))
+        if name == "obsidian":
+            return await asyncio.to_thread(AppLauncher.launch_obsidian, str(config.obsidian_vault_path))
+        if name == "terminal":
+            return await asyncio.to_thread(AppLauncher.launch_terminal)
+        if name == "browser":
+            result = {"success": True, "app": "Navegador"}
+            for url in profile.get("urls", ["https://google.com"]):
+                result = await asyncio.to_thread(AppLauncher.launch_browser, url)
+            return result
+        if name == "spotify":
+            was_running = await asyncio.to_thread(AppLauncher.is_running, "spotify.exe")
+            result = await asyncio.to_thread(AppLauncher.launch_spotify)
+            if result["success"] and profile.get("spotify_action") == "play":
+                # Recém-aberto, o Spotify ignora a tecla de mídia até terminar de carregar
+                await asyncio.sleep(0.5 if was_running else 5.0)
+                await asyncio.to_thread(AppLauncher.media_play)
+            return result
+        return {"success": False, "app": app_name, "error": "aplicativo desconhecido"}
 
     async def activate_workspace(self, mode: str) -> Dict[str, Any]:
-        """Orquestra o ambiente completo do sistema operacional concorrentemente."""
-        mode_key = mode.lower().strip()
-        
-        # Mapeamento de sinônimos naturais
-        aliases = {
-            "programar": "dev",
-            "codar": "dev",
-            "codigo": "dev",
-            "código": "dev",
-            "estudar": "study",
-            "estudos": "study",
-            "foco": "deep_work",
-            "foco total": "deep_work",
-            "descansar": "rest",
-            "pausa": "rest",
-            "limpar": "rest"
-        }
-        mode_key = aliases.get(mode_key, mode_key)
-
-        if mode_key not in self.profiles:
-            valid_modes = ", ".join(self.profiles.keys())
+        """Prepara o ambiente do modo escolhido: aplicativos, foco e volume."""
+        key = mode.lower().strip()
+        key = MODE_ALIASES.get(key, key)
+        profile = self.profiles.get(key)
+        if not profile:
             return {
                 "success": False,
-                "reply": f"Modo '{mode}' não reconhecido, senhor. Modos disponíveis: {valid_modes}."
+                "reply": f"Não conheço o modo '{mode}', senhor. Os disponíveis são: {', '.join(self.profiles)}.",
             }
 
-        profile = self.profiles[mode_key]
-        apps = profile.get("apps", [])
-
-        # Efeito sonoro de ativação
         AudioFeedback.play_activation()
 
-        # 1. Disparo concorrente de aplicativos (Promise.allSettled equivalente em Python)
-        tasks = [self._launch_app_task(app, profile) for app in apps]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        # 2. Gerenciamento de Foco e Deep Work
         if profile.get("deep_work"):
-            duration = profile.get("deep_work_minutes", 60)
-            self.focus_manager.start_deep_work(duration, profile.get("name", "Deep Work"))
-            if self.journal_manager:
-                self.journal_manager.append_deep_work_session(duration, profile.get("name", "Deep Work"))
+            self.focus_manager.start_deep_work(
+                profile.get("deep_work_minutes", 60), profile.get("name", "Deep Work")
+            )
         elif profile.get("stop_deep_work"):
             self.focus_manager.stop_deep_work()
 
-        # 3. Ajuste de volume se especificado
-        vol = profile.get("volume_level")
-        if vol is not None:
-            # Envia ajuste de volume moderado
-            for _ in range(2):
-                AppLauncher.volume_down()
+        if profile.get("volume_level") is not None:
+            await asyncio.to_thread(AppLauncher.set_volume, profile["volume_level"])
+        if profile.get("pause_media"):
+            await asyncio.to_thread(AppLauncher.media_pause)
 
-        reply = profile.get("speech_reply", f"Workspace {profile.get('name')} ativado.")
-        logger.info(f"Workspace '{mode_key}' orquestrado com sucesso. Resultados: {results}")
+        results = await asyncio.gather(*(self._launch(app, profile) for app in profile.get("apps", [])))
+        failed = [r["app"] for r in results if not r.get("success")]
+
+        reply = profile.get("speech_reply", f"Modo {profile.get('name', key)} ativado, senhor.")
+        if failed:
+            reply += f" Não consegui abrir: {', '.join(failed)}."
+        logger.info(f"Workspace '{key}' ativado. Falhas: {failed or 'nenhuma'}")
 
         return {
             "success": True,
-            "mode": mode_key,
+            "mode": key,
             "name": profile.get("name"),
             "reply": reply,
-            "results": [r for r in results if isinstance(r, dict)]
+            "failed": failed,
+            "results": results,
         }

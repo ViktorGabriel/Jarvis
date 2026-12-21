@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
 
+from core.engineering.runner import workspace_env
 from core.governance.interceptor import SafetyInterceptor
 from core.governance.policy import GovernancePolicy, RiskLevel
 from core.obsidian.vault_manager import ObsidianVaultManager
@@ -367,7 +368,7 @@ class SOPManager:
             names = [s["title"] for s in summary_list[:3]]
             names_str = ", ".join(names)
             more = f" e mais {count - 3}" if count > 3 else ""
-            reply = f"Encontrei {count} procedimento{'s' if count != 1 else ''} disponível{'is' if count != 1 else ''}: {names_str}{more}."
+            reply = f"Encontrei {count} procedimento{'s' if count != 1 else ''} {'disponíveis' if count != 1 else 'disponível'}: {names_str}{more}."
 
         return {
             "success": True,
@@ -405,13 +406,14 @@ class SOPManager:
 
         return None
 
-    def _run_cmd(self, cmd: str, timeout: int = 45) -> Tuple[int, str, str]:
+    def _run_cmd(self, cmd: str, timeout: int = 180) -> Tuple[int, str, str]:
         """Executa comando shell no workspace ativo com proteção de timeout e UTF-8."""
         try:
             res = subprocess.run(
                 cmd,
                 shell=True,
                 cwd=str(self.workspace_root),
+                env=workspace_env(),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

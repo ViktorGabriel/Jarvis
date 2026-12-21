@@ -1,0 +1,415 @@
+"""Ferramentas que o Gemini pode acionar.
+
+A docstring e as anotações de tipo de cada método viram a declaração enviada ao modelo:
+escreva-as para ele. Todo método devolve um texto com o resultado real da ação.
+"""
+import asyncio
+import inspect
+import logging
+from typing import Any, Callable, Dict, List, Optional
+
+from core.config import config
+from core.engineering.runner import TestAndLintRunner, is_test_command
+from core.system.app_launcher import AppLauncher
+from core.system.audio_controller import AudioFeedback
+from core.system.clipboard_manager import ClipboardManager
+
+logger = logging.getLogger("ToolSet")
+
+# Ferramentas expostas ao modelo e o texto mostrado no HUD enquanto cada uma roda
+TOOL_LABELS = {
+    "activate_workspace": "Preparando o workspace",
+    "open_app": "Abrindo aplicativo",
+    "open_website": "Abrindo site",
+    "media_control": "Controlando a música",
+    "volume": "Ajustando o volume",
+    "deep_work": "Atualizando a sessão de foco",
+    "get_clipboard_content": "Lendo a área de transferência",
+    "set_clipboard_content": "Copiando para a área de transferência",
+    "capture_to_inbox": "Anotando na Inbox do Obsidian",
+    "search_notes": "Buscando nas notas do Obsidian",
+    "read_note": "Lendo nota do Obsidian",
+    "create_project_note": "Criando nota no Obsidian",
+    "setup_daily_journal": "Montando a Daily Note",
+    "close_daily_journal": "Fechando a Daily Note",
+    "read_workspace_file": "Lendo arquivo do projeto",
+    "propose_file_edit": "Aguardando revisão do diff",
+    "git_inspect": "Inspecionando o git",
+    "git_smart_commit": "Preparando commit no git",
+    "git_push_safe": "Preparando push no git",
+    "run_workspace_tests": "Rodando a suíte de testes",
+    "docker_inspect_services": "Consultando containers Docker",
+    "docker_manage_service": "Gerenciando serviço Docker",
+    "docker_destructive_operation": "Operação crítica no Docker",
+    "check_service_health": "Verificando serviço",
+    "list_available_sops": "Listando procedimentos",
+    "execute_sop": "Executando procedimento",
+    "get_system_telemetry": "Lendo telemetria",
+}
+
+
+class NotDone(str):
+    """Resultado de uma ação crítica que não aconteceu (recusada ou com falha).
+
+    O modelo às vezes narra como feita uma ação que o usuário recusou. Por isso este
+    texto vai direto ao usuário, no lugar da resposta do modelo.
+    """
+
+
+def _outcome(result: Dict[str, Any]) -> str:
+    return result["reply"] if result.get("success") else NotDone(result["reply"])
+
+
+class ToolSet:
+    def __init__(self, vault, journal, rag, git, focus, interceptor, orchestrator, docker, sop_manager, telemetry, files):
+        self.vault = vault
+        self.journal = journal
+        self.rag = rag
+        self.git = git
+        self.focus = focus
+        self.interceptor = interceptor
+        self.orchestrator = orchestrator
+        self.docker = docker
+        self.sop_manager = sop_manager
+        self.telemetry = telemetry
+        self.files = files
+
+    def functions(self) -> List[Callable]:
+        return [getattr(self, name) for name in TOOL_LABELS]
+
+    async def call(self, name: str, args: Optional[Dict[str, Any]]) -> str:
+        """Executa a ferramenta. Erros viram texto, para o modelo poder reagir a eles."""
+        if name not in TOOL_LABELS:
+            return f"ERRO: a ferramenta '{name}' não existe."
+        method = getattr(self, name)
+        try:
+            if inspect.iscoroutinefunction(method):
+                return await method(**(args or {}))
+            # Git, docker e disco podem demorar: não bloqueiam o event loop
+            return await asyncio.to_thread(method, **(args or {}))
+        except Exception as e:
+            logger.exception(f"Falha na ferramenta '{name}'")
+            return NotDone(f"Não consegui concluir a ação '{TOOL_LABELS[name].lower()}', senhor: {e}")
+
+    # ── Computador ───────────────────────────────────────────────────────────
+    async def activate_workspace(self, mode: str) -> str:
+        """Prepara um ambiente de trabalho completo, abrindo aplicativos e ajustando foco e volume.
+
+        Args:
+            mode: 'dev' (programação), 'study' (estudo), 'deep_work' (foco total) ou 'rest' (descanso).
+        """
+        return (await self.orchestrator.activate_workspace(mode))["reply"]
+
+    def open_app(self, name: str) -> str:
+        """Abre um aplicativo do computador.
+
+        Args:
+            name: 'spotify', 'obsidian', 'vscode', 'browser' ou 'terminal'.
+        """
+        launchers = {
+            "spotify": AppLauncher.launch_spotify,
+            "obsidian": lambda: AppLauncher.launch_obsidian(str(config.obsidian_vault_path)),
+            "vscode": lambda: AppLauncher.launch_vscode(str(self.git.workspace_root)),
+            "browser": AppLauncher.launch_browser,
+            "terminal": AppLauncher.launch_terminal,
+        }
+        launcher = launchers.get(name.lower().strip())
+        if not launcher:
+            return f"Não sei abrir '{name}'. Disponíveis: {', '.join(launchers)}."
+        result = launcher()
+        app = result.get("app", name)
+        if not result.get("success"):
+            return f"Não consegui abrir o {app}, senhor: {result.get('error', 'erro desconhecido')}."
+        AudioFeedback.play_activation()
+        return f"{app} aberto, senhor."
+
+    def open_website(self, url: str) -> str:
+        """Abre um endereço no navegador padrão.
+
+        Args:
+            url: Endereço completo, começando com https://.
+        """
+        result = AppLauncher.launch_browser(url)
+        return f"Página aberta: {url}" if result["success"] else f"Não consegui abrir {url}: {result['error']}."
+
+    def media_control(self, action: str) -> str:
+        """Controla a reprodução de música.
+
+        Args:
+            action: 'play', 'pause', 'next' ou 'previous'.
+        """
+        actions = {
+            "play": (AppLauncher.media_play, "Reprodução retomada, senhor."),
+            "pause": (AppLauncher.media_pause, "Música pausada, senhor."),
+            "next": (AppLauncher.media_next, "Próxima faixa, senhor."),
+            "previous": (AppLauncher.media_previous, "Voltando à faixa anterior, senhor."),
+        }
+        if action not in actions:
+            return f"Ação de mídia inválida: {action}."
+        run, reply = actions[action]
+        return reply if run() else "Não consegui controlar a reprodução, senhor."
+
+    def volume(self, action: str, percent: int = 50) -> str:
+        """Ajusta o volume do computador.
+
+        Args:
+            action: 'up', 'down' ou 'set'.
+            percent: Volume de 0 a 100, usado apenas com 'set'.
+        """
+        if action == "set":
+            percent = max(0, min(100, int(percent)))
+            if AppLauncher.set_volume(percent):
+                return f"Volume em {percent}%, senhor."
+            return "Não consegui ajustar o volume, senhor."
+        step = {"up": AppLauncher.volume_up, "down": AppLauncher.volume_down}.get(action)
+        if not step:
+            return f"Ação de volume inválida: {action}."
+        for _ in range(4):
+            step()
+        return "Volume aumentado, senhor." if action == "up" else "Volume reduzido, senhor."
+
+    def deep_work(self, action: str, minutes: int = 60, project: str = "Geral") -> str:
+        """Inicia ou encerra uma sessão cronometrada de foco (Deep Work).
+
+        Args:
+            action: 'start' ou 'stop'.
+            minutes: Duração da sessão em minutos, usada apenas com 'start'.
+            project: Nome do projeto ou assunto da sessão.
+        """
+        if action == "start":
+            session = self.focus.start_deep_work(int(minutes), project)
+            AudioFeedback.play_activation()
+            return f"Sessão de foco de {session['duration_minutes']} minutos iniciada, senhor."
+        session = self.focus.stop_deep_work()
+        if session["status"] == "inactive":
+            return "Não há sessão de foco em andamento, senhor."
+        AudioFeedback.play_success()
+        elapsed = session["elapsed_minutes"]
+        if elapsed < 1:
+            return "Sessão de foco encerrada, senhor. Durou menos de um minuto, então não registrei no diário."
+        return f"Sessão de foco encerrada, senhor. Registrei {elapsed} minuto{'s' if elapsed > 1 else ''} na Daily Note."
+
+    def get_system_telemetry(self, metric: str = "summary") -> str:
+        """Lê o uso atual de hardware do computador.
+
+        Args:
+            metric: 'summary', 'cpu', 'memory', 'disk' ou 'top_processes'.
+        """
+        return self.telemetry.get_system_metrics(metric)["reply"]
+
+    def get_clipboard_content(self) -> str:
+        """Lê o texto que o usuário copiou. Use quando ele disser 'analisa isso' ou 'o que copiei'."""
+        return ClipboardManager.get_text() or "A área de transferência está vazia ou não contém texto."
+
+    def set_clipboard_content(self, text: str) -> str:
+        """Copia um texto para a área de transferência. Use para entregar código ou dados convertidos.
+
+        Args:
+            text: Conteúdo a copiar.
+        """
+        if ClipboardManager.set_text(text):
+            return f"{len(text)} caracteres copiados para a área de transferência."
+        return "Falha ao escrever na área de transferência."
+
+    # ── Obsidian ─────────────────────────────────────────────────────────────
+    def capture_to_inbox(self, content: str, type: str = "thought", tags: Optional[List[str]] = None) -> str:
+        """Registra uma nota rápida, tarefa, ideia ou lembrete na Inbox do Obsidian.
+
+        Args:
+            content: Texto da nota.
+            type: 'task' (afazer), 'thought' (ideia) ou 'reference' (link ou consulta).
+            tags: Tags inferidas do conteúdo, como 'backend' ou 'ideia'.
+        """
+        return self.vault.capture_to_inbox(content=content, entry_type=type, tags=tags)["reply"]
+
+    def search_notes(self, query: str) -> str:
+        """Busca notas no Obsidian por palavras-chave.
+
+        Args:
+            query: Termos da busca.
+        """
+        results = self.rag.search_context(query, limit=6)
+        if not results:
+            return "Nenhuma nota encontrada."
+        return "\n".join(f"- {r['path']}: {r['snippet'][:250]}" for r in results)
+
+    def read_note(self, path: str) -> str:
+        """Lê uma nota inteira do Obsidian.
+
+        Args:
+            path: Caminho relativo ao cofre, como devolvido por search_notes.
+        """
+        content = self.vault.read_note(path)
+        return content[:20_000] if content is not None else f"A nota '{path}' não existe."
+
+    def create_project_note(
+        self, title: str, summary: str, tags: List[str], related_notes: Optional[List[str]] = None
+    ) -> str:
+        """Cria uma nota nova em Human/Projects no Obsidian.
+
+        Args:
+            title: Título da nota.
+            summary: Conteúdo em Markdown.
+            tags: Tags da nota.
+            related_notes: Títulos de notas para conectar com bi-links.
+        """
+        clean_title = "".join(c for c in title if c not in '\\/*?:"<>|').strip()
+        if not clean_title:
+            return "O título da nota ficou vazio depois de remover caracteres inválidos."
+        if self.vault.read_note(f"Human/Projects/{clean_title}.md") is not None:
+            return f"Já existe uma nota chamada '{clean_title}'. Escolha outro título."
+        path = self.vault.create_atomic_project_note(clean_title, summary, tags, related_notes)
+        return f"Nota criada: {path.name}"
+
+    def open_daily_note(self) -> str:
+        """Garante que a Daily Note de hoje existe (usada apenas pelos atalhos)."""
+        return f"Daily Note de hoje pronta no Obsidian, senhor: {self.journal.get_or_create_daily_note().stem}."
+
+    def setup_daily_journal(self, priorities: List[str], time_blocks: Optional[List[str]] = None) -> str:
+        """Planeja o dia na Daily Note, herdando pendências de ontem e da Inbox.
+
+        Args:
+            priorities: De 1 a 3 prioridades do dia.
+            time_blocks: Blocos no formato '09:00 - 11:00 | descrição da atividade'.
+        """
+        blocks = []
+        for block in time_blocks or []:
+            time_range, _, task = block.partition("|")
+            blocks.append({"time": time_range.strip(), "task": task.strip()})
+        return self.journal.setup_daily_journal(priorities=priorities, time_blocks=blocks or None)["reply"]
+
+    def close_daily_journal(self, reflection: Optional[str] = None, energy_rating: Optional[int] = None) -> str:
+        """Fecha o dia na Daily Note: conta tarefas e commits e registra a reflexão.
+
+        Args:
+            reflection: Resumo do dia ditado pelo usuário.
+            energy_rating: Nota de energia ou foco, de 1 a 5.
+        """
+        rating = int(energy_rating) if energy_rating is not None else None
+        return self.journal.close_daily_journal(reflection=reflection, energy_rating=rating)["reply"]
+
+    # ── Engenharia ───────────────────────────────────────────────────────────
+    def read_workspace_file(self, path: str) -> str:
+        """Lê um arquivo de texto do projeto. Sempre leia antes de propor uma edição.
+
+        Args:
+            path: Caminho relativo à raiz do projeto.
+        """
+        return self.files.read(path)
+
+    async def propose_file_edit(self, path: str, new_content: str) -> str:
+        """Propõe criar ou alterar um arquivo do projeto. O usuário revisa o diff antes de gravar.
+
+        Args:
+            path: Caminho relativo à raiz do projeto.
+            new_content: Conteúdo completo do arquivo após a mudança, não apenas o trecho alterado.
+        """
+        applied, message = await self.files.propose(path, new_content)
+        return message if applied else NotDone(message)
+
+    def git_inspect(self, mode: str = "status") -> str:
+        """Inspeciona o repositório Git do projeto.
+
+        Args:
+            mode: 'status' (arquivos alterados), 'diff' (mudanças no código) ou 'recent_commits'.
+        """
+        return self.git.inspect(mode)["reply"]
+
+    async def git_smart_commit(self, message: str, stage_all: bool = True) -> str:
+        """Cria um commit. O usuário confirma no HUD antes.
+
+        Args:
+            message: Mensagem no padrão Conventional Commits, escrita a partir do diff real.
+            stage_all: True para incluir todas as alterações.
+        """
+        return _outcome(await self.git.commit(message=message, stage_all=bool(stage_all), require_approval=True))
+
+    async def git_push_safe(self, remote: str = "origin", branch: Optional[str] = None) -> str:
+        """Envia os commits ao repositório remoto. O usuário confirma no HUD antes.
+
+        Args:
+            remote: Nome do remoto.
+            branch: Nome da branch.
+        """
+        return _outcome(await self.git.push(remote=remote, branch=branch))
+
+    async def run_workspace_tests(self, command: Optional[str] = None) -> str:
+        """Roda os testes do projeto e resume o resultado.
+
+        Args:
+            command: Comando de teste. Omita para detectar automaticamente.
+        """
+        if command and not is_test_command(command):
+            allowed = await self.interceptor.guard_command(
+                command,
+                description="O assistente quer rodar este comando para testar o projeto.",
+                force_approval=True,
+                custom_reason="Não é um comando de teste conhecido.",
+            )
+            if not allowed:
+                return NotDone("Execução cancelada, senhor. O comando não rodou.")
+        result = await TestAndLintRunner.run_tests_with_summary(cmd=command, cwd=self.git.workspace_root)
+        if result["success"]:
+            return result["reply"]
+        return f"{result['reply']}\n{result['output'][-1500:]}"
+
+    def docker_inspect_services(self, all: bool = False) -> str:
+        """Lista containers Docker.
+
+        Args:
+            all: True para incluir os parados.
+        """
+        return self.docker.inspect_services(all_containers=bool(all))["reply"]
+
+    def docker_manage_service(
+        self, action: str, target: Optional[str] = None, compose_file: Optional[str] = None
+    ) -> str:
+        """Inicia, para ou reinicia containers Docker.
+
+        Args:
+            action: 'start', 'stop' ou 'restart'.
+            target: Nome do container ou serviço, ou 'all'.
+            compose_file: Caminho do docker-compose.yml.
+        """
+        return self.docker.manage_service(action=action, target=target, compose_file=compose_file)["reply"]
+
+    async def docker_destructive_operation(self, action: str, target: Optional[str] = None) -> str:
+        """Operação do Docker que apaga dados. O usuário confirma no HUD antes.
+
+        Args:
+            action: 'down_volumes', 'prune_system' ou 'remove_container'.
+            target: Container a remover, obrigatório em 'remove_container'.
+        """
+        return _outcome(await self.docker.destructive_operation(action=action, target=target))
+
+    def check_service_health(
+        self, target: str = "postgres", port: Optional[int] = None, endpoint: Optional[str] = None
+    ) -> str:
+        """Verifica se um serviço local responde por TCP ou HTTP.
+
+        Args:
+            target: 'postgres', 'redis', 'api' ou 'custom'.
+            port: Porta TCP.
+            endpoint: Rota HTTP, como '/health'.
+        """
+        return self.docker.check_health(target=target, port=int(port) if port else None, endpoint=endpoint)["reply"]
+
+    def list_available_sops(self, category: Optional[str] = None, query: Optional[str] = None) -> str:
+        """Lista os procedimentos (SOPs) e workflows salvos no cofre.
+
+        Args:
+            category: Filtra por categoria.
+            query: Filtra por termo.
+        """
+        result = self.sop_manager.list_sops(category=category, query=query)
+        ids = ", ".join(s["id"] for s in result.get("sops", []))
+        return f"{result['reply']} Identificadores: {ids}." if ids else result["reply"]
+
+    async def execute_sop(self, sop_name: str, dry_run: bool = False) -> str:
+        """Executa um procedimento do cofre passo a passo e registra a auditoria.
+
+        Args:
+            sop_name: Identificador do procedimento.
+            dry_run: True para apenas simular.
+        """
+        return _outcome(await self.sop_manager.execute_sop(sop_name, dry_run=bool(dry_run)))

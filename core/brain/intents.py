@@ -1,0 +1,177 @@
+"""Atalhos determinísticos: comandos frequentes resolvidos na hora, sem chamar o Gemini.
+
+As expressões são ancoradas à frase inteira de propósito. Procurar palavras soltas fazia
+"qual o valor do dólar" virar teste de microfone ("alo" dentro de "valor") e "encerrar
+modo deep work" iniciar uma sessão. Na dúvida, a frase deve seguir para o modelo.
+"""
+import asyncio
+import inspect
+import re
+import unicodedata
+from typing import Any, Callable, List, Optional, Tuple
+
+from core.system.workspace_orchestrator import MODE_ALIASES
+
+
+def normalize(text: str) -> str:
+    """Minúsculas, sem acentos nem pontuação, e sem o vocativo ("Jarvis, ...")."""
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    text = re.sub(r"\bj\.\s?a\.\s?r\.\s?v\.\s?i\.\s?s\b\.?", "jarvis", text)
+    text = re.sub(r"[^\w\s-]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"^(?:(?:ei|oi|ola|hey|ok) )?jarvis\b ?", "", text)
+    return re.sub(r" ?\b(?:por favor|jarvis)$", "", text).strip()
+
+
+_START = r"(?:ativar?|ative|iniciar?|inicie|comecar?|comece|abrir?|abra|definir|mudar para|entrar (?:no|em))"
+_STOP = r"(?:parar?|pare|encerrar?|encerre|finalizar?|finalize|terminar?|termine|desativar?|desative|cancelar?|cancele|sair d[oe])"
+_FOCUS = r"(?:deep work|foco(?: total| profundo| tatico)?)"
+_OPEN = r"(?:abrir?|abra|abre|iniciar?|inicie)"
+_MACHINE = r"(?:maquina|sistema|hardware|computador|pc)"
+
+_APPS = {
+    "spotify": "spotify", "musica": "spotify",
+    "obsidian": "obsidian", "cofre": "obsidian",
+    "vs code": "vscode", "vscode": "vscode", "codigo": "vscode",
+    "navegador": "browser", "chrome": "browser", "edge": "browser", "google": "browser",
+    "terminal": "terminal", "powershell": "terminal",
+}
+
+# (nome da ferramenta, argumentos) ou None quando a regra não se aplica
+Action = Tuple[str, dict]
+
+
+def _workspace(match: re.Match) -> Optional[Action]:
+    mode = MODE_ALIASES.get(match[1].strip())
+    return ("activate_workspace", {"mode": mode}) if mode else None
+
+
+def _timed_focus(match: re.Match) -> Action:
+    minutes = int(match[1]) * (60 if match[2].startswith("h") else 1)
+    return "deep_work", {"action": "start", "minutes": minutes}
+
+
+def _run_sop(match: re.Match) -> Action:
+    return "execute_sop", {
+        "sop_name": match[2],
+        "dry_run": match[1].startswith("simul") or bool(match[3]),
+    }
+
+
+def _fixed(name: str, **args) -> Callable[[re.Match], Action]:
+    return lambda match: (name, args)
+
+
+_RULES: List[Tuple[re.Pattern, Callable[[re.Match], Optional[Action]]]] = [
+    (re.compile(rf"^(?:{pattern})$"), action) for pattern, action in [
+        # Foco: encerrar vem antes de iniciar
+        (rf"{_STOP} (?:[oa] )?(?:minha )?(?:sessao de )?(?:modo (?:de )?)?{_FOCUS}",
+         _fixed("deep_work", action="stop")),
+        (rf"(?:{_START} )?(?:uma |o )?(?:sessao de )?(?:modo (?:de )?)?{_FOCUS}"
+         r" (?:de |por )?(\d{1,3}) ?(min|minutos?|h|horas?)", _timed_focus),
+        (rf"{_START} (?:uma |o )?(?:sessao de )?deep work", _fixed("deep_work", action="start", minutes=60)),
+
+        # Workspaces
+        (r"hora de codar|vamos programar", _fixed("activate_workspace", mode="dev")),
+        (r"hora de estudar", _fixed("activate_workspace", mode="study")),
+        (r"foco (?:total|profundo)", _fixed("activate_workspace", mode="deep_work")),
+        (r"hora de (?:descansar|relaxar)|encerrar expediente", _fixed("activate_workspace", mode="rest")),
+        (rf"(?:{_START} )?(?:o )?(?:workspace|modo) (?:de )?([\w ]+)", _workspace),
+
+        # Diário
+        (r"(?:fechar?|feche|encerrar?|encerre|finalizar?|finalize) (?:o )?(?:meu )?(?:dia|diario)"
+         r"|retrospectiva (?:do dia|noturna)", _fixed("close_daily_journal")),
+        (r"(?:(?:gerar?|gere|criar?|crie|abrir?|abra|sincronizar?|sincronize|atualizar?|atualize) )?"
+         r"(?:[oa] )?(?:minha |meu )?(?:daily note|diario|agenda do dia)(?: de hoje| do dia)?",
+         _fixed("open_daily_note")),
+
+        # Infraestrutura
+        (r"como estao os containers|status dos containers|(?:verificar?|listar?) (?:os )?containers"
+         r"|status do docker|o docker (?:ta|esta) rodando", _fixed("docker_inspect_services")),
+        (r"status do (?:postgres|banco(?: de dados)?)", _fixed("check_service_health", target="postgres")),
+        (r"status do redis", _fixed("check_service_health", target="redis")),
+
+        # SOPs
+        (r"quais (?:procedimentos|sops|workflows)(?: (?:voce|vc) conhece)?"
+         r"|listar (?:sops|workflows|procedimentos)|o que (?:voce|vc) pode automatizar",
+         _fixed("list_available_sops")),
+        (r"(simular?|simule|executar?|execute|rodar?|rode|iniciar?|inicie) (?:o )?"
+         r"(?:procedimento|sop|workflow) ([\w-]+)( em (?:dry run|simulacao))?", _run_sop),
+
+        # Mídia e volume
+        (r"pausar?|(?:pausar?|pause|parar?|pare) (?:[oa] )?(?:musica|spotify)",
+         _fixed("media_control", action="pause")),
+        (r"(?:despausar?|despause|retomar?|retome|continuar?|tocar?|toque|toca|play) (?:[oa] )?(?:musica|spotify)",
+         _fixed("media_control", action="play")),
+        (r"(?:(?:pular?|pule|passar?|passe|ir) (?:para )?(?:a )?)?proxima (?:musica|faixa)"
+         r"|(?:pular?|pule|passar?|passe) (?:a |de )?(?:musica|faixa)", _fixed("media_control", action="next")),
+        (r"(?:voltar? (?:para )?(?:a )?)?(?:musica|faixa) anterior|voltar? (?:a )?musica",
+         _fixed("media_control", action="previous")),
+        (r"(?:aumentar?|aumente|subir?|suba) (?:o )?(?:volume|som)|mais alto", _fixed("volume", action="up")),
+        (r"(?:abaixar?|abaixe|baixar?|diminuir?|diminua) (?:o )?(?:volume|som)|mais baixo",
+         _fixed("volume", action="down")),
+        (r"(?:(?:colocar?|coloque|definir?|ajustar?) )?(?:o )?volume (?:em |para |a |no )?(\d{1,3})(?: por cento)?",
+         lambda m: ("volume", {"action": "set", "percent": int(m[1])})),
+
+        (rf"{_OPEN} (?:[oa] |uma )?({'|'.join(_APPS)})", lambda m: ("open_app", {"name": _APPS[m[1]]})),
+
+        # Git e testes
+        (r"git status|status do git|verificar git|o que foi alterado|quais arquivos foram modificados",
+         _fixed("git_inspect", mode="status")),
+        (r"(?:rodar?|rode|executar?|execute) (?:os )?(?:testes|pytest)", _fixed("run_workspace_tests")),
+
+        # Telemetria
+        (rf"(?:status|saude|telemetria) d[oa] {_MACHINE}|como (?:esta|ta) [oa] {_MACHINE}|como estao os recursos",
+         _fixed("get_system_telemetry", metric="summary")),
+        (r"(?:uso|carga) d[eo] (?:cpu|processador)|como esta a cpu", _fixed("get_system_telemetry", metric="cpu")),
+        (r"uso d[ea] (?:ram|memoria)|quant[oa] (?:de )?(?:ram|memoria)(?: (?:livre|em uso|tem|temos))?",
+         _fixed("get_system_telemetry", metric="memory")),
+        (r"espaco (?:em|no) disco|armazenamento livre|disco livre|quanto de disco(?: livre)?(?: (?:tem|temos))?",
+         _fixed("get_system_telemetry", metric="disk")),
+        (r"o que (?:esta|ta) (?:pesando|consumindo (?:memoria|cpu))|processos mais pesados|top processos",
+         _fixed("get_system_telemetry", metric="top_processes")),
+    ]
+]
+
+_MIC_CHECK = re.compile(
+    r"^(?:alo|testando|teste de (?:microfone|audio|som)"
+    r"|(?:(?:voce|vc) )?(?:(?:esta|ta|consegue) )?me (?:ouve|ouvindo|ouvir|escuta|escutando|escutar))$"
+)
+
+# Lê o texto original para preservar maiúsculas e acentos da nota
+_INBOX = re.compile(
+    r"^(?:jarvis[,:]?\s+)?(?:(?:anote|anota|salve|salva|adicionar?|adicione)\s+(?:na\s+|a\s+|no\s+)?(?:minha\s+)?"
+    r"(?:inbox|caixa de entrada)|criar nota de pensamento rápido|captura rápida)[:,\s]+(.+)",
+    re.IGNORECASE | re.DOTALL,
+)
+_TASK = re.compile(r"(?:tarefa|fazer|comprar|corrigir|implementar|ligar|enviar)\b", re.IGNORECASE)
+
+
+def match_intent(text: str) -> Optional[Action]:
+    """Ferramenta e argumentos correspondentes à frase, ou None se ela deve ir para o modelo."""
+    inbox = _INBOX.match(text.strip())
+    if inbox:
+        content = inbox[1].strip()
+        return "capture_to_inbox", {"content": content, "type": "task" if _TASK.match(content) else "thought"}
+
+    command = normalize(text)
+    for pattern, action in _RULES:
+        match = pattern.match(command)
+        found = action(match) if match else None
+        if found:
+            return found
+    return None
+
+
+async def route(text: str, tools: Any) -> Optional[str]:
+    """Executa o atalho correspondente e devolve a resposta; None se não houver atalho."""
+    if _MIC_CHECK.match(normalize(text)):
+        return "Perfeitamente, senhor. Áudio nítido. Como posso ajudá-lo?"
+    intent = match_intent(text)
+    if not intent:
+        return None
+    name, args = intent
+    method = getattr(tools, name)
+    if inspect.iscoroutinefunction(method):
+        return await method(**args)
+    return await asyncio.to_thread(method, **args)

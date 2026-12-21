@@ -1,3 +1,5 @@
+import asyncio
+import os
 import subprocess
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
@@ -8,7 +10,7 @@ class GitAssistant:
         self.workspace_root = workspace_root
         self.interceptor = interceptor
 
-    def _run_git(self, *args: str) -> Tuple[int, str, str]:
+    def _run_git(self, *args: str, timeout: int = 20) -> Tuple[int, str, str]:
         try:
             res = subprocess.run(
                 ["git", *args],
@@ -17,7 +19,10 @@ class GitAssistant:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                check=False
+                check=False,
+                timeout=timeout,
+                # Sem terminal, um pedido de senha travaria o daemon para sempre
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
             )
             stdout = res.stdout if res.stdout is not None else ""
             stderr = res.stderr if res.stderr is not None else ""
@@ -30,7 +35,7 @@ class GitAssistant:
         if code != 0:
             return {"is_git_repo": False, "changes": []}
 
-        changes = [line.strip() for line in out.splitlines() if line.strip()]
+        changes = [line.rstrip() for line in out.splitlines() if line.strip()]
         return {
             "is_git_repo": True,
             "has_changes": len(changes) > 0,
@@ -48,7 +53,7 @@ class GitAssistant:
 
     def get_recent_commits(self, limit: int = 5) -> str:
         """Retorna os últimos commits no formato resumido oneline."""
-        code, out, _ = self._run_git("log", f"-n {max(1, min(20, limit))}", "--oneline")
+        code, out, _ = self._run_git("log", f"-n{max(1, min(20, limit))}", "--oneline")
         return out.strip() if code == 0 else "Não foi possível recuperar o histórico de commits."
 
     def inspect(self, mode: str = "status") -> Dict[str, Any]:
@@ -62,7 +67,7 @@ class GitAssistant:
             return {
                 "mode": "diff",
                 "output": diff_text,
-                "reply": "Aqui está o diff das alterações recentes no workspace, senhor."
+                "reply": f"Alterações no workspace:\n{diff_text}"
             }
 
         elif mode_clean == "recent_commits":
@@ -83,7 +88,7 @@ class GitAssistant:
             if count == 0:
                 return {"mode": "status", "output": "Working tree limpa.", "reply": "Nenhuma alteração pendente no repositório. Working tree limpa."}
 
-            summary_files = ", ".join(line.split()[-1] for line in changes[:4])
+            summary_files = ", ".join(line[3:].strip('"') for line in changes[:4])
             if count > 4:
                 summary_files += f" e mais {count - 4} arquivos"
 
@@ -118,14 +123,16 @@ class GitAssistant:
         diff_text = self.get_diff()
         final_message = message or self.generate_conventional_commit_message(diff_text)
 
+        files = self.inspect("status").get("output", "")[:600]
+
         # Se requer aprovação, passa pelo SafetyInterceptor antes de efetivar
         if require_approval:
             cmd_preview = f"git commit -m \"{final_message}\""
             allowed = await self.interceptor.guard_command(
                 cmd_preview,
-                description=f"Commit semântico: '{final_message}' ({'stage all' if stage_all else 'staged only'})",
+                description=f"{'Inclui todas as alterações' if stage_all else 'Inclui só o que está em stage'}:\n{files}",
                 force_approval=True,
-                custom_reason="Confirmação de commit semântico no repositório Git."
+                custom_reason="Grava um novo commit no repositório."
             )
             if not allowed:
                 return {
@@ -170,7 +177,7 @@ class GitAssistant:
         if branch:
             args.append(branch)
 
-        code, out, err = self._run_git(*args)
+        code, out, err = await asyncio.to_thread(self._run_git, *args)
         if code == 0:
             return {
                 "success": True,

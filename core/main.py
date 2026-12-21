@@ -1,80 +1,93 @@
 import asyncio
 import logging
-import signal
+import os
+import re
 import sys
+import threading
 import time
 import uuid
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
-# Adiciona o diretório raiz ao PYTHONPATH
+# Permite rodar como `python core/main.py`
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from core.config import config
+from core.api.protocol import AgentState, EventType
 from core.api.server import JarvisServer
-from core.api.protocol import EventType, AgentState
+from core.brain.intents import normalize
+from core.brain.live_client import GeminiBrain
+from core.brain.voice_io import VoiceIO
+from core.engineering.diff_engine import WorkspaceFiles
+from core.engineering.docker_manager import DockerManager
+from core.engineering.git_assistant import GitAssistant
 from core.governance.interceptor import SafetyInterceptor
-from core.obsidian.vault_manager import ObsidianVaultManager
 from core.obsidian.journal import JournalManager
-from core.obsidian.watcher import ObsidianWatcher
 from core.obsidian.rag import VaultRAG
 from core.obsidian.sop_manager import SOPManager
-from core.engineering.git_assistant import GitAssistant
-from core.engineering.diff_engine import DiffEngine
-from core.engineering.docker_manager import DockerManager
-from core.system.focus_manager import FocusManager
+from core.obsidian.vault_manager import ObsidianVaultManager
+from core.obsidian.watcher import ObsidianWatcher
 from core.system.audio_controller import AudioFeedback
-from core.system.workspace_orchestrator import WorkspaceOrchestrator
+from core.system.focus_manager import FocusManager
 from core.system.telemetry_service import TelemetryService
-from core.brain.voice_io import VoiceIO
-from core.brain.live_client import GeminiBrain
+from core.system.workspace_orchestrator import WorkspaceOrchestrator
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] [%(name)s]: %(message)s"
-)
 logger = logging.getLogger("JarvisCore")
+
+# Depois de uma resposta, dá para continuar a conversa sem repetir a palavra de ativação
+FOLLOW_UP_SECONDS = 15.0
+METRICS_INTERVAL_S = 2.0
+
+# A frase inteira precisa ser a decisão: "não autorizado" e "quem autorizou?" não aprovam nada
+_APPROVE = re.compile(
+    r"^(?:sim )?(?:autorizado|autorizo|autorizar|aprovado|aprovo|aprovar|confirmado|confirmo|confirmar"
+    r"|pode executar|pode rodar)$"
+)
+_REJECT = re.compile(r"\b(?:nao|cancelar?|cancele|cancelado|abortar?|aborte|recusar?|recuso|negado|parar?|pare)\b")
+
+
+def parse_voice_decision(text: str) -> Optional[bool]:
+    """Interpreta a resposta falada a um pedido de aprovação. None = não foi uma decisão."""
+    spoken = normalize(text)
+    if _REJECT.search(spoken):
+        return False
+    return True if _APPROVE.match(spoken) else None
+
+
+def has_wake_word(text: str, wake_word: str) -> bool:
+    if wake_word == "off":
+        return True
+    # A transcrição às vezes troca o nome por um parecido
+    similar = {"járvis", "jarves", "jarvi", "jarbas", "djarvis"} if wake_word == "jarvis" else set()
+    spoken = re.sub(r"[^\w\s]", "", text.lower()).split()
+    return any(word == wake_word or word in similar for word in spoken)
+
 
 class JarvisDaemon:
     def __init__(self):
-        logger.info("Inicializando subsistemas do J.A.R.V.I.S...")
-
-        # 1. Servidor IPC WebSocket
         self.server = JarvisServer(host=config.ws_host, port=config.ws_port)
+        self.server.on_message_callback = self.handle_hud_message
+        self.server.on_connect_callback = self._sync_client
 
-        # 2. Governança e Segurança
         self.interceptor = SafetyInterceptor(broadcast_fn=self.server.broadcast)
+        self.files = WorkspaceFiles(ROOT_DIR, broadcast_fn=self.server.broadcast)
 
-        # 3. Obsidian, Segundo Cérebro & SOPs
         self.vault = ObsidianVaultManager()
-        self.journal = JournalManager(self.vault)
+        self.journal = JournalManager(self.vault, git_workspace_path=ROOT_DIR)
         self.rag = VaultRAG(self.vault)
-        self.sop_manager = SOPManager(
-            vault=self.vault,
-            interceptor=self.interceptor,
-            workspace_root=ROOT_DIR
-        )
-        self.watcher = ObsidianWatcher(
-            vault_path=config.obsidian_vault_path,
-            on_change=self._on_obsidian_change
-        )
+        self.sop_manager = SOPManager(vault=self.vault, interceptor=self.interceptor, workspace_root=ROOT_DIR)
+        self.watcher = ObsidianWatcher(vault_path=self.vault.vault_path, on_change=self._on_obsidian_change)
 
-        # 4. Engenharia, Git & Docker
         self.git = GitAssistant(workspace_root=ROOT_DIR, interceptor=self.interceptor)
-        self.journal.set_git_workspace(ROOT_DIR)
         self.docker = DockerManager(workspace_root=ROOT_DIR, interceptor=self.interceptor)
 
-        # 5. Sistema Operacional, Foco, Telemetria & Orquestrador de Workspaces
-        self.focus = FocusManager()
+        self.focus = FocusManager(on_session_end=self.journal.append_deep_work_session)
         self.telemetry = TelemetryService()
-        self.orchestrator = WorkspaceOrchestrator(
-            focus_manager=self.focus,
-            journal_manager=self.journal
-        )
+        self.orchestrator = WorkspaceOrchestrator(focus_manager=self.focus, workspace_root=ROOT_DIR)
 
-        # 6. Cérebro de IA
         self.brain = GeminiBrain(
             vault=self.vault,
             journal=self.journal,
@@ -82,212 +95,277 @@ class JarvisDaemon:
             git=self.git,
             focus=self.focus,
             interceptor=self.interceptor,
-            broadcast_fn=self.server.broadcast,
             orchestrator=self.orchestrator,
             docker=self.docker,
             sop_manager=self.sop_manager,
-            telemetry=self.telemetry
+            telemetry=self.telemetry,
+            files=self.files,
+            status_fn=lambda label: self.server.update_state(AgentState.THINKING, label),
         )
 
-        # 7. Áudio & Voz
-        self.voice_io = VoiceIO()
+        self.voice_io = VoiceIO(sample_rate=config.sample_rate, voice_name=config.speech_voice)
         self.voice_io.set_volume_listener(self._on_audio_volume)
         self.voice_io.set_phrase_listener(self._on_speech_phrase)
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._last_user_input_time: float = 0.0
-        self._last_user_input_text: str = ""
+        self.speech_enabled = config.speech_enabled
 
-        # Registra callback de mensagens do HUD
-        self.server.on_message_callback = self.handle_hud_message
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._command_lock = asyncio.Lock()
+        self._command_task: Optional[asyncio.Task] = None
+        self._follow_up_until: float = 0.0
+        self._volume_active = False
+
+    async def _notify(self, message: str, level: str = "info"):
+        await self.server.broadcast(EventType.NOTIFICATION, {"message": message, "level": level})
+
+    # ── Callbacks vindos de outras threads ───────────────────────────────────
+    def _submit(self, coro):
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(coro, self._loop)
+        else:
+            coro.close()
 
     def _on_obsidian_change(self, change_type: str, rel_path: str):
-        if self._loop and self._loop.is_running():
-            asyncio.run_coroutine_threadsafe(
-                self.server.broadcast(EventType.OBSIDIAN_UPDATE, {
-                    "type": change_type,
-                    "path": rel_path
-                }),
-                self._loop
-            )
+        self._submit(self.server.broadcast(EventType.OBSIDIAN_UPDATE, {"type": change_type, "path": rel_path}))
 
-    def _on_audio_volume(self, volume_level: float):
-        """Envia métrica de decibéis para animação do HUD a cada chunk relevante com thread-safety."""
-        if volume_level > 2.0 and self._loop and self._loop.is_running():
-            asyncio.run_coroutine_threadsafe(
-                self.server.broadcast(EventType.AUDIO_METRICS, {
-                    "volume": round(volume_level, 2)
-                }),
-                self._loop
-            )
+    def _on_audio_volume(self, volume: float):
+        active = volume > 2.0
+        # Envia também o zero final, senão o medidor do HUD congela no último valor
+        if active or self._volume_active:
+            level = round(volume, 1) if active else 0
+            self._submit(self.server.broadcast(EventType.AUDIO_METRICS, {"volume": level}))
+        self._volume_active = active
 
     def _on_speech_phrase(self, wav_bytes: bytes):
-        """Callback acionado na thread do VoiceIO quando uma frase completa é capturada."""
-        if self._loop and self._loop.is_running():
-            asyncio.run_coroutine_threadsafe(self._process_speech_async(wav_bytes), self._loop)
+        self._submit(self._process_speech(wav_bytes))
 
-    async def _process_speech_async(self, wav_bytes: bytes):
-        """Transcreve a frase via Gemini e despacha a intenção do usuário."""
+    # ── Voz ──────────────────────────────────────────────────────────────────
+    async def _process_speech(self, wav_bytes: bytes):
+        """Transcreve uma frase e decide se ela era para o assistente."""
+        in_follow_up = time.time() < self._follow_up_until
+        if self.server.state == AgentState.IDLE:
+            await self.server.update_state(AgentState.LISTENING, "Transcrevendo")
         try:
-            logger.info("Frase vocal detectada pelo microfone nativo. Transcrevendo...")
-            await self.server.update_state(AgentState.LISTENING, "Transcrevendo comando vocal...")
             text = await self.brain.transcribe_audio(wav_bytes)
-            if not text:
+        finally:
+            if self.server.state == AgentState.LISTENING:
                 await self.server.update_state(AgentState.IDLE)
-                return
+        if not text:
+            return
 
-            now = time.time()
-            # Deduplicação: se o mesmo comando acabou de ser recebido pelo HUD nos últimos 3 segundos
-            if text.lower() == self._last_user_input_text.lower() and (now - self._last_user_input_time < 3.0):
-                logger.info(f"Comando de voz duplicado ignorado: '{text}'")
+        if self.interceptor.pending_tickets:
+            decision = parse_voice_decision(text)
+            if decision is not None:
+                logger.info(f"Decisão por voz: {'aprovado' if decision else 'recusado'}")
+                self.interceptor.resolve_latest(decision)
+            return
+
+        if not in_follow_up and not has_wake_word(text, config.wake_word):
+            return
+
+        await self.server.broadcast(EventType.TRANSCRIPT, {
+            "id": f"user_{uuid.uuid4().hex[:10]}", "sender": "user", "text": text,
+        })
+        await self.handle_user_text(text)
+
+    async def _say(self, reply: str):
+        if not self.speech_enabled:
+            return
+        await self.server.update_state(AgentState.SPEAKING)
+        done = self.voice_io.speak(reply)
+        while not done.is_set():
+            await asyncio.sleep(0.05)
+
+    def _voice_status(self) -> dict:
+        return {
+            "mic_enabled": self.voice_io.is_recording,
+            "speech_enabled": self.speech_enabled,
+            "wake_word": None if config.wake_word == "off" else config.wake_word,
+        }
+
+    async def _toggle_mic(self, enable: bool):
+        if enable:
+            if not await asyncio.to_thread(self.voice_io.start_listening):
+                await self._notify("Não consegui acessar o microfone. Verifique se há um conectado.", "warning")
+        else:
+            await asyncio.to_thread(self.voice_io.stop_listening)
+        await self.server.broadcast(EventType.VOICE_STATUS, self._voice_status())
+
+    # ── Comandos ─────────────────────────────────────────────────────────────
+    async def handle_user_text(self, text: str):
+        text = text.strip()
+        if not text:
+            return
+        self.voice_io.stop_speaking()
+        async with self._command_lock:
+            self._command_task = asyncio.current_task()
+            await self.server.update_state(AgentState.THINKING, "Processando")
+            try:
+                if normalize(text):
+                    reply = (await self.brain.process_user_intent(text))["reply"]
+                else:
+                    reply = "Sim, senhor?"  # só chamou pelo nome
+                await self._send_reply(reply)
+                await self._say(reply)
+            except asyncio.CancelledError:
+                await self._notify("Comando interrompido.")
+            except Exception:
+                logger.exception("Falha ao processar comando")
+                await self._send_reply(
+                    "Encontrei um erro interno ao processar isso, senhor. O detalhe está em logs/jarvis.log."
+                )
+            finally:
+                self._command_task = None
+                self._follow_up_until = time.time() + FOLLOW_UP_SECONDS
                 await self.server.update_state(AgentState.IDLE)
-                return
 
-            self._last_user_input_time = now
-            self._last_user_input_text = text
-
-            logger.info(f"Comando de voz transcrito com sucesso: '{text}'")
-            # Exibe a transcrição da fala do usuário no feed do HUD
-            await self.server.broadcast(EventType.TRANSCRIPT, {
-                "id": f"user_{uuid.uuid4().hex[:10]}",
-                "sender": "user",
-                "text": text
-            })
-
-            # Processa o comando exatamente como se tivesse vindo do input do HUD
-            await self.handle_hud_message({
-                "event": EventType.USER_INPUT.value,
-                "data": {"text": text}
-            })
-        except Exception as e:
-            logger.error(f"Erro ao processar fala do usuário no backend: {e}")
-            await self.server.update_state(AgentState.IDLE)
+    async def _send_reply(self, reply: str):
+        await self.server.broadcast(EventType.TRANSCRIPT, {
+            "id": f"jarvis_{uuid.uuid4().hex[:10]}", "sender": "jarvis", "text": reply,
+        })
 
     async def handle_hud_message(self, message: dict):
         event = message.get("event")
-        data = message.get("data", {})
+        data = message.get("data") or {}
 
         if event == EventType.USER_INPUT.value:
-            user_text = (data.get("text") or "").strip()
-            if not user_text:
-                return
+            await self.handle_user_text(str(data.get("text") or ""))
 
-            # Tratamento dedicado de Barge-in (interrupção imediata de fala)
-            if user_text == "[INTERRUPCAO_BARGE_IN]":
-                logger.info("Interrupção Barge-in recebida do HUD. Cancelando saída de áudio ativa.")
+        elif event == EventType.INTERRUPT.value:
+            if self.server.state == AgentState.SPEAKING:
                 self.voice_io.stop_speaking()
-                await self.server.update_state(AgentState.IDLE)
-                return
-
-            self._last_user_input_time = time.time()
-            self._last_user_input_text = user_text
-            logger.info(f"Comando recebido do HUD: {user_text}")
-            await self.server.update_state(AgentState.THINKING, "Processando solicitação...")
-            response = await self.brain.process_user_intent(user_text)
-            reply = response.get("reply", "")
-
-            await self.server.update_state(AgentState.SPEAKING, reply[:80])
-            await self.server.broadcast(EventType.TRANSCRIPT, {
-                "id": f"jarvis_{uuid.uuid4().hex[:10]}",
-                "sender": "jarvis",
-                "text": reply
-            })
-            await asyncio.sleep(1.0)
-            await self.server.update_state(AgentState.IDLE)
+            elif self._command_task:
+                self._command_task.cancel()
 
         elif event == EventType.SAFETY_DECISION.value:
-            ticket_id = data.get("ticket_id")
-            approved = data.get("approved", False)
-            logger.info(f"Decisão de governança recebida para [{ticket_id}]: {approved}")
-            self.interceptor.resolve_ticket(ticket_id, approved)
-
-        elif event == EventType.DEEP_WORK_TOGGLE.value:
-            enable = data.get("enable", True)
-            duration = data.get("duration", 60)
-            if enable:
-                res = self.focus.start_deep_work(duration)
-                AudioFeedback.play_activation()
-            else:
-                res = self.focus.stop_deep_work()
-                self.journal.append_deep_work_session(
-                    res.get("elapsed_minutes", 0),
-                    res.get("project", "Geral")
-                )
-                AudioFeedback.play_success()
-            await self.server.broadcast(EventType.NOTIFICATION, {
-                "message": f"Deep Work {'iniciado' if enable else 'encerrado'}"
-            })
+            self.interceptor.resolve_ticket(str(data.get("ticket_id")), data.get("approved") is True)
 
         elif event == EventType.DIFF_DECISION.value:
-            approved = data.get("approved", False)
-            file_path = data.get("file_path")
-            new_content = data.get("new_content")
-            if approved and file_path and new_content is not None:
-                ok = DiffEngine.apply_diff(Path(file_path), new_content)
-                await self.server.broadcast(EventType.NOTIFICATION, {
-                    "message": f"Alterações {'aplicadas' if ok else 'falharam'} em {Path(file_path).name}"
-                })
+            # Do HUD vêm só o id e a decisão: caminho e conteúdo ficam no servidor
+            self.files.resolve_diff(str(data.get("diff_id")), data.get("approved") is True)
 
-        elif event == EventType.REQUEST_SYNC.value:
-            metrics = self.telemetry.get_system_metrics("summary")
-            deep_work = self.focus.get_deep_work_status()
-            await self.server.broadcast(EventType.STATE_UPDATE, {
-                "state": self.server.state.value,
-                "detail": ""
-            })
-            await self.server.broadcast(EventType.SYSTEM_METRICS, {
-                "hardware": metrics,
-                "deep_work": deep_work
-            })
+        elif event == EventType.DEEP_WORK_TOGGLE.value:
+            if data.get("enable", True):
+                self.focus.start_deep_work(data.get("duration", 60))
+                AudioFeedback.play_activation()
+            else:
+                self.focus.stop_deep_work()
+                AudioFeedback.play_success()
+            await self._broadcast_metrics()
 
-    async def _system_metrics_loop(self):
-        """Loop contínuo transmitindo métricas de hardware e foco ao HUD com alertas proativos."""
+        elif event == EventType.MIC_TOGGLE.value:
+            await self._toggle_mic(data.get("enable") is True)
+
+        elif event == EventType.SPEECH_TOGGLE.value:
+            self.speech_enabled = data.get("enable") is True
+            if not self.speech_enabled:
+                self.voice_io.stop_speaking()
+            await self.server.broadcast(EventType.VOICE_STATUS, self._voice_status())
+
+    # ── Sincronização com o HUD ──────────────────────────────────────────────
+    async def _sync_client(self, ws: Any):
+        """Um HUD recém-aberto precisa ver o que já estava pendente."""
+        await self.server.send_to(ws, EventType.VOICE_STATUS, self._voice_status())
+        for ticket in list(self.interceptor.pending_tickets.values()):
+            await self.server.send_to(ws, EventType.SAFETY_APPROVAL_REQUEST, ticket.to_event())
+        for entry in list(self.files.pending.values()):
+            await self.server.send_to(ws, EventType.DIFF_PREVIEW, entry["event"])
+
+    async def _broadcast_metrics(self) -> dict:
+        metrics = {
+            "hardware": await asyncio.to_thread(self.telemetry.get_system_metrics, "summary"),
+            "deep_work": self.focus.get_deep_work_status(),
+        }
+        await self.server.broadcast(EventType.SYSTEM_METRICS, metrics)
+        return metrics
+
+    async def _metrics_loop(self):
         while True:
-            metrics = self.telemetry.get_system_metrics("summary")
-            deep_work = self.focus.get_deep_work_status()
-
-            # Emite alerta proativo se ultrapassar limiares críticos
-            alert = metrics.get("alert")
-            if alert and alert.get("should_notify"):
-                logger.warning(f"Alerta proativo de telemetria emitido: {alert['message']}")
-                await self.server.broadcast(EventType.NOTIFICATION, {
-                    "message": f"⚠️ [ALERTA DE SISTEMA] {alert['message']}"
-                })
-
-            await self.server.broadcast(EventType.SYSTEM_METRICS, {
-                "hardware": metrics,
-                "deep_work": deep_work
-            })
-            await asyncio.sleep(2.0)
+            try:
+                finished = self.focus.stop_if_expired()
+                if finished:
+                    AudioFeedback.play_success()
+                    await self._notify(
+                        f"Sessão de foco concluída: {finished['elapsed_minutes']} minutos registrados na Daily Note."
+                    )
+                alert = (await self._broadcast_metrics())["hardware"].get("alert")
+                if alert and alert.get("should_notify"):
+                    AudioFeedback.play_alert()
+                    await self._notify(alert["message"], "warning")
+            except Exception:
+                logger.exception("Falha ao coletar métricas")
+            await asyncio.sleep(METRICS_INTERVAL_S)
 
     async def run(self):
-        # Captura a referência ao event loop ativo para uso seguro entre threads
         self._loop = asyncio.get_running_loop()
-
-        # Inicia o servidor WebSocket
         await self.server.start()
+        try:
+            self.watcher.start()
+            if config.mic_enabled:
+                await self._toggle_mic(True)
+            await asyncio.to_thread(self.journal.get_or_create_daily_note)
+            AudioFeedback.play_activation()
+            logger.info("J.A.R.V.I.S. pronto.")
+            await self._metrics_loop()
+        finally:
+            self.focus.stop_deep_work()  # registra no diário a sessão que estava aberta
+            self.voice_io.stop_speaking()
+            if self.voice_io.is_recording:
+                self.voice_io.stop_listening()
+            self.watcher.stop()
+            await self.server.stop()
 
-        # Inicia o monitor de arquivos do Obsidian
-        self.watcher.start()
 
-        # Inicia a escuta do microfone
-        self.voice_io.start_listening()
+def configure_logging():
+    # O console do Windows usa cp1252 e falharia com acentos e símbolos
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    log_dir = ROOT_DIR / "logs"
+    log_dir.mkdir(exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
+        handlers=[
+            logging.StreamHandler(),
+            RotatingFileHandler(log_dir / "jarvis.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"),
+        ],
+    )
+    # O HUD testa a porta antes de iniciar o núcleo, e isso não é um erro
+    logging.getLogger("websockets.server").setLevel(logging.CRITICAL)
+    for noisy in ("httpx", "google_genai", "comtypes"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
-        # Inicia a Daily Note matinal do dia de forma não intrusiva
-        daily_note = self.journal.get_or_create_daily_note()
-        logger.info(f"Daily Note do dia pronta no Obsidian: {daily_note.name}")
 
-        AudioFeedback.play_activation()
-        logger.info("J.A.R.V.I.S Core Daemon operacional e pronto para atender.")
+def _stop_when_parent_exits():
+    """Iniciado pelo HUD: encerra quando ele fecha a entrada padrão, inclusive se ele cair."""
+    loop, main_task = asyncio.get_running_loop(), asyncio.current_task()
 
-        # Executa o loop de métricas do sistema
-        await self._system_metrics_loop()
+    def wait():
+        while os.read(0, 1024):
+            pass
+        loop.call_soon_threadsafe(main_task.cancel)
 
-async def main():
-    daemon = JarvisDaemon()
-    await daemon.run()
+    threading.Thread(target=wait, daemon=True).start()
+
+
+async def main() -> int:
+    if os.getenv("JARVIS_PARENT_PIPE") == "1":
+        _stop_when_parent_exits()
+    try:
+        await JarvisDaemon().run()
+    except asyncio.CancelledError:
+        logger.info("Encerrando J.A.R.V.I.S.")
+    except OSError as e:
+        if e.errno in (10048, 98):  # endereço em uso (Windows, Linux)
+            logger.error(f"A porta {config.ws_port} já está em uso. O J.A.R.V.I.S. provavelmente já está rodando.")
+            return 1
+        raise
+    return 0
+
 
 if __name__ == "__main__":
+    configure_logging()
     try:
-        asyncio.run(main())
+        sys.exit(asyncio.run(main()))
     except KeyboardInterrupt:
-        logger.info("Encerrando J.A.R.V.I.S...")
+        pass

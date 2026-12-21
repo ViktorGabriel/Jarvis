@@ -6,6 +6,14 @@ from typing import List, Dict, Optional, Any, Tuple
 from core.config import config
 from core.obsidian.vault_manager import ObsidianVaultManager
 
+# Textos de preenchimento do modelo da nota: não são tarefas e não devem ser herdados
+_PLACEHOLDER_TASKS = ("nenhuma pendência anterior", "definir prioridades do dia", "foco geral")
+
+
+def _is_placeholder(task: str) -> bool:
+    return any(p in task.lower() for p in _PLACEHOLDER_TASKS)
+
+
 class JournalManager:
     def __init__(self, vault: ObsidianVaultManager, git_workspace_path: Optional[Path] = None):
         self.vault = vault
@@ -29,7 +37,7 @@ class JournalManager:
                                 task_text = match.group(1).strip()
                                 # Remove anotações antigas de herança para não acumular tags redundantes
                                 task_text = re.sub(r"\*\(.*?\)\*", "", task_text).strip()
-                                if task_text and task_text not in tasks:
+                                if task_text and task_text not in tasks and not _is_placeholder(task_text):
                                     tasks.append(task_text)
                     break  # Encontrou a data mais recente com nota
                 except Exception:
@@ -116,6 +124,8 @@ class JournalManager:
         for t in yesterday_tasks:
             all_inherited.append(f"- [ ] {t} *(ontem)*")
         for t in inbox_tasks:
+            if t in yesterday_tasks:
+                continue
             all_inherited.append(f"- [ ] {t} *(inbox)*")
 
         inherited_count = len(all_inherited)
@@ -339,10 +349,20 @@ deep_work_minutes: 0
         }
 
     def append_deep_work_session(self, duration_minutes: int, project_name: str = "Geral"):
-        """Registra uma sessão concluída de Deep Work na Daily Note de hoje."""
-        now = datetime.now()
-        date_str = now.strftime("%Y-%m-%d")
-        timestamp = now.strftime("%H:%M")
-        rel_path = f"Human/Journal/{date_str}.md"
-        entry = f"\n- [x] **[{timestamp}]** Foco contínuo: `{duration_minutes} min` em `{project_name}`"
-        self.vault.write_note(rel_path, entry, append=True)
+        """Registra uma sessão concluída na seção de foco da Daily Note de hoje."""
+        path = self.get_or_create_daily_note()
+        content = path.read_text(encoding="utf-8")
+        entry = f"- [x] **[{datetime.now():%H:%M}]** Foco contínuo: `{duration_minutes} min` em `{project_name}`"
+
+        section = re.search(r"^## ⚡.*?(?=^## |\Z)", content, re.MULTILINE | re.DOTALL)
+        if section:
+            body = section.group(0).rstrip()
+            content = content[:section.start()] + f"{body}\n{entry}\n\n" + content[section.end():]
+        else:
+            content = f"{content.rstrip()}\n\n{entry}\n"
+        content = re.sub(
+            r"^deep_work_minutes:\s*(\d+)",
+            lambda m: f"deep_work_minutes: {int(m.group(1)) + duration_minutes}",
+            content, count=1, flags=re.MULTILINE,
+        )
+        path.write_text(content, encoding="utf-8")

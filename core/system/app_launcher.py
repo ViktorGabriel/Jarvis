@@ -1,36 +1,73 @@
-import os
-import subprocess
 import ctypes
 import logging
+import os
+import shutil
+import subprocess
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional
+from urllib.parse import quote
+
+import psutil
 
 logger = logging.getLogger("AppLauncher")
 
-# Códigos de teclas virtuais de controle de mídia no Windows
-VK_MEDIA_NEXT_TRACK = 0xB0
-VK_MEDIA_PREV_TRACK = 0xB1
-VK_MEDIA_STOP = 0xB2
-VK_MEDIA_PLAY_PAUSE = 0xB3
-VK_VOLUME_MUTE = 0xAD
+# Teclas virtuais de mídia do Windows
 VK_VOLUME_DOWN = 0xAE
 VK_VOLUME_UP = 0xAF
+VK_MEDIA_NEXT_TRACK = 0xB0
+VK_MEDIA_PREV_TRACK = 0xB1
+VK_MEDIA_PLAY_PAUSE = 0xB3
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _com_initialize():
+    """O pycaw usa COM, que precisa ser inicializado em cada thread."""
+    import comtypes
+    try:
+        comtypes.CoInitialize()
+    except OSError:
+        pass
+
 
 class AppLauncher:
+    # ── Mídia e volume ───────────────────────────────────────────────────────
     @staticmethod
-    def _send_key(vk_code: int):
-        """Dispara evento de tecla virtual no Windows."""
+    def _send_key(vk_code: int) -> bool:
         try:
             ctypes.windll.user32.keybd_event(vk_code, 0, 0, 0)
-            ctypes.windll.user32.keybd_event(vk_code, 0, 2, 0) # Key up
+            ctypes.windll.user32.keybd_event(vk_code, 0, 2, 0)  # key up
             return True
         except Exception as e:
             logger.error(f"Erro ao enviar tecla virtual: {e}")
             return False
 
+    @staticmethod
+    def is_spotify_playing() -> Optional[bool]:
+        """True/False conforme o áudio do Spotify; None se não der para saber."""
+        try:
+            from pycaw.pycaw import AudioUtilities
+            _com_initialize()
+            return any(
+                s.Process and s.Process.name().lower() == "spotify.exe" and s.State == 1
+                for s in AudioUtilities.GetAllSessions()
+            )
+        except Exception as e:
+            logger.debug(f"Estado de reprodução indisponível: {e}")
+            return None
+
     @classmethod
     def media_play_pause(cls) -> bool:
         return cls._send_key(VK_MEDIA_PLAY_PAUSE)
+
+    @classmethod
+    def media_play(cls) -> bool:
+        """A tecla de mídia só alterna; checar antes evita pausar o que já está tocando."""
+        return True if cls.is_spotify_playing() else cls.media_play_pause()
+
+    @classmethod
+    def media_pause(cls) -> bool:
+        return True if cls.is_spotify_playing() is False else cls.media_play_pause()
 
     @classmethod
     def media_next(cls) -> bool:
@@ -48,59 +85,69 @@ class AppLauncher:
     def volume_down(cls) -> bool:
         return cls._send_key(VK_VOLUME_DOWN)
 
+    @staticmethod
+    def set_volume(percent: int) -> bool:
+        """Ajusta o volume principal do Windows para um valor exato (0-100)."""
+        try:
+            from pycaw.pycaw import AudioUtilities
+            _com_initialize()
+            level = max(0, min(100, int(percent))) / 100
+            AudioUtilities.GetSpeakers().EndpointVolume.SetMasterVolumeLevelScalar(level, None)
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao ajustar volume: {e}")
+            return False
+
+    # ── Aplicativos ──────────────────────────────────────────────────────────
+    @staticmethod
+    def _open(target: str, app: str) -> Dict[str, Any]:
+        """Abre URI, URL ou executável pelo shell do Windows, sem passar pelo cmd.exe."""
+        try:
+            os.startfile(target)
+            return {"success": True, "app": app}
+        except OSError as e:
+            logger.warning(f"Não foi possível abrir {app}: {e}")
+            return {"success": False, "app": app, "error": str(e)}
+
+    @staticmethod
+    def is_running(process_name: str) -> bool:
+        name = process_name.lower()
+        return any((p.info["name"] or "").lower() == name for p in psutil.process_iter(["name"]))
+
     @classmethod
     def launch_spotify(cls) -> Dict[str, Any]:
-        """Abre o aplicativo do Spotify via URI protocol do Windows ou executável."""
-        try:
-            # Tenta via protocolo URI oficial do Windows (funciona para Microsoft Store e instalador clássico)
-            os.system('start "" "spotify:"')
-            return {"success": True, "app": "Spotify", "message": "Spotify aberto com sucesso, senhor."}
-        except Exception as e:
-            # Fallback para caminho clássico em AppData
-            appdata_path = Path(os.environ.get("APPDATA", "")) / "Spotify" / "Spotify.exe"
-            if appdata_path.exists():
-                subprocess.Popen([str(appdata_path)])
-                return {"success": True, "app": "Spotify", "message": "Spotify iniciado a partir do executável local."}
-            return {"success": False, "app": "Spotify", "error": str(e)}
+        result = cls._open("spotify:", "Spotify")
+        if not result["success"]:
+            exe = Path(os.environ.get("APPDATA", "")) / "Spotify" / "Spotify.exe"
+            if exe.exists():
+                return cls._open(str(exe), "Spotify")
+        return result
 
     @classmethod
     def launch_obsidian(cls, vault_path: Optional[str] = None) -> Dict[str, Any]:
-        """Abre o Obsidian apontando para o cofre configurado."""
-        try:
-            if vault_path:
-                os.system(f'start "" "obsidian://open?path={vault_path}"')
-            else:
-                os.system('start "" "obsidian:"')
-            return {"success": True, "app": "Obsidian", "message": "Obsidian aberto, senhor."}
-        except Exception as e:
-            return {"success": False, "app": "Obsidian", "error": str(e)}
+        uri = f"obsidian://open?path={quote(str(vault_path), safe='')}" if vault_path else "obsidian:"
+        return cls._open(uri, "Obsidian")
 
     @classmethod
     def launch_vscode(cls, path_to_open: Optional[str] = None) -> Dict[str, Any]:
-        """Abre o VS Code no diretório do projeto ou vazio."""
+        code = shutil.which("code")
+        if not code:
+            return {"success": False, "app": "VS Code", "error": "comando 'code' não encontrado no PATH"}
         try:
-            target = path_to_open or "."
-            subprocess.Popen(["code", target], shell=True)
-            return {"success": True, "app": "VS Code", "message": "VS Code iniciado no workspace do projeto."}
-        except Exception as e:
+            subprocess.Popen([code, path_to_open or "."], creationflags=NO_WINDOW)
+            return {"success": True, "app": "VS Code"}
+        except OSError as e:
             return {"success": False, "app": "VS Code", "error": str(e)}
 
     @classmethod
     def launch_browser(cls, url: Optional[str] = None) -> Dict[str, Any]:
-        """Abre o navegador padrão em uma URL ou aba em branco."""
-        try:
-            target = url or "https://google.com"
-            os.system(f'start "" "{target}"')
-            return {"success": True, "app": "Navegador", "message": f"Navegador aberto em {target}."}
-        except Exception as e:
-            return {"success": False, "app": "Navegador", "error": str(e)}
+        target = url or "https://google.com"
+        # startfile também executa programas: só aceitamos endereços web
+        if not target.lower().startswith(("http://", "https://")):
+            return {"success": False, "app": "Navegador", "error": "endereço inválido"}
+        return cls._open(target, "Navegador")
 
     @classmethod
     def launch_terminal(cls) -> Dict[str, Any]:
-        """Abre o terminal do Windows / PowerShell."""
-        try:
-            subprocess.Popen(["wt.exe"], shell=True)
-            return {"success": True, "app": "Terminal", "message": "Terminal do Windows aberto."}
-        except Exception:
-            subprocess.Popen(["powershell.exe"])
-            return {"success": True, "app": "PowerShell", "message": "PowerShell aberto."}
+        result = cls._open("wt.exe", "Terminal")
+        return result if result["success"] else cls._open("powershell.exe", "PowerShell")
