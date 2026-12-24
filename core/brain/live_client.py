@@ -3,13 +3,14 @@ import logging
 import re
 import time
 from datetime import datetime
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import httpx
 from google import genai
 from google.genai import errors, types
 
 from core.brain import intents
+from core.brain import quota
 from core.brain.history import ConversationHistory
 from core.brain.prompts import JARVIS_SYSTEM_INSTRUCTION
 from core.brain.tools import TOOL_LABELS, NotDone, ToolSet
@@ -84,6 +85,7 @@ class GeminiBrain:
         )
         self.history = ConversationHistory(config.data_dir / "history.json")
         self._cooldown: Dict[str, float] = {}
+        self._quota: Optional[Tuple[float, bool]] = None  # (volta em, é a diária)
 
         self.client: Optional[genai.Client] = None
         if config.gemini_api_key:
@@ -101,12 +103,15 @@ class GeminiBrain:
         now = time.time()
         available = [m for m in models if self._cooldown.get(m, 0.0) <= now] or models
         reason = "nenhum modelo respondeu"
+        quota_hits: List[Tuple[float, bool]] = []
 
         for model in available:
             try:
-                return await asyncio.to_thread(
+                response = await asyncio.to_thread(
                     self.client.models.generate_content, model=model, contents=contents, config=gen_config
                 )
+                self._quota = None
+                return response
             except errors.APIError as e:
                 logger.warning(f"Modelo '{model}' falhou ({e.code}): {str(e)[:300]}")
                 if e.code in (401, 403) or "API key" in str(e):
@@ -115,9 +120,14 @@ class GeminiBrain:
                     ) from e
                 if e.code == 400:
                     raise ModelUnavailable("O Gemini rejeitou o pedido, senhor. O motivo está em logs/jarvis.log.") from e
+                if e.code == 429:
+                    retry_at, daily = quota.retry_after(e, time.time())
+                    quota_hits.append((retry_at, daily))
+                    self._cooldown[model] = retry_at
+                    continue
                 # 404 = modelo aposentado: não vale tentar de novo nesta sessão
                 self._cooldown[model] = float("inf") if e.code == 404 else time.time() + MODEL_COOLDOWN_S
-                reason = "a cota de uso foi atingida" if e.code == 429 else "os servidores estão sobrecarregados"
+                reason = "os servidores estão sobrecarregados"
             except httpx.TimeoutException:
                 logger.warning(f"Modelo '{model}' não respondeu em {config.gemini_timeout_s}s.")
                 self._cooldown[model] = time.time() + MODEL_COOLDOWN_S
@@ -125,7 +135,18 @@ class GeminiBrain:
             except httpx.TransportError as e:
                 raise ModelUnavailable("Estou sem conexão com o Gemini, senhor. Verifique a internet.") from e
 
+        if quota_hits and len(quota_hits) == len(available):
+            # Todos sem cota: vale o que volta primeiro
+            self._quota = min(quota_hits)
+            raise ModelUnavailable(quota.describe(*self._quota, now=time.time()))
         raise ModelUnavailable(f"O Gemini está indisponível, senhor: {reason}. Tente de novo em um minuto.")
+
+    def quota_status(self) -> Optional[Dict[str, Any]]:
+        """Para o HUD: quando a cota volta, ou None se não há falta de cota."""
+        if not self._quota or self._quota[0] <= time.time():
+            self._quota = None
+            return None
+        return {"retry_at": int(self._quota[0] * 1000), "daily": self._quota[1]}
 
     async def transcribe_audio(self, wav_bytes: bytes) -> str:
         """Transcreve um WAV em português. Devolve vazio quando não há fala."""

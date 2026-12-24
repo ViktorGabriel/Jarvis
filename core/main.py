@@ -277,6 +277,7 @@ class JarvisDaemon:
         metrics = {
             "hardware": await asyncio.to_thread(self.telemetry.get_system_metrics, "summary"),
             "deep_work": self.focus.get_deep_work_status(),
+            "quota": self.brain.quota_status(),
         }
         await self.server.broadcast(EventType.SYSTEM_METRICS, metrics)
         return metrics

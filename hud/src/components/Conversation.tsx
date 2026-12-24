@@ -2,6 +2,7 @@ import { AlertTriangle, ArrowUp, BellRing, Info } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import type { Jarvis } from '../hooks/useJarvisSocket';
 import type { Message } from '../types';
+import { QuotaNotice } from './QuotaNotice';
 
 const SUGGESTIONS = [
   'Como está o computador?',
@@ -53,7 +54,7 @@ interface ConversationProps {
 }
 
 export function Conversation({ jarvis, inputRef }: ConversationProps) {
-  const { isConnected, messages, sendText } = jarvis;
+  const { isConnected, messages, quota, sendText } = jarvis;
   const [draft, setDraft] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
@@ -80,6 +81,7 @@ export function Conversation({ jarvis, inputRef }: ConversationProps) {
 
   return (
     <section aria-label="Conversa" className="flex min-h-0 flex-1 flex-col bg-plate">
+      <QuotaNotice quota={quota} />
       <div
         ref={listRef}
         onScroll={trackScroll}

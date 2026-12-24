@@ -6,6 +6,7 @@ import type {
   FocusSession,
   HardwareMetrics,
   Message,
+  QuotaStatus,
   VoiceStatus,
 } from '../types';
 
@@ -30,6 +31,7 @@ export function useJarvisSocket() {
   const [detail, setDetail] = useState('');
   const [hardware, setHardware] = useState<HardwareMetrics | null>(null);
   const [focus, setFocus] = useState<FocusSession | null>(null);
+  const [quota, setQuota] = useState<QuotaStatus | null>(null);
   const [voice, setVoice] = useState<VoiceStatus>({ mic_enabled: false, speech_enabled: false, wake_word: null });
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [diffs, setDiffs] = useState<DiffPreview[]>([]);
@@ -71,6 +73,7 @@ export function useJarvisSocket() {
           break;
         case 'SYSTEM_METRICS':
           setHardware(data.hardware);
+          setQuota(data.quota ?? null);
           setFocus(
             data.deep_work.is_active
               ? {
@@ -127,6 +130,7 @@ export function useJarvisSocket() {
         setDetail('');
         setHardware(null);
         setFocus(null);
+        setQuota(null);
         setApprovals([]);
         setDiffs([]);
         volumeListener.current(0);
@@ -187,6 +191,7 @@ export function useJarvisSocket() {
     detail,
     hardware,
     focus,
+    quota,
     voice,
     approval,
     diff,

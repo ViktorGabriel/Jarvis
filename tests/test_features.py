@@ -630,6 +630,94 @@ def open_meteo_api(monkeypatch):
     return asked
 
 
+# ── Cota do Gemini ───────────────────────────────────────────────────────────
+def _quota_error(delay="34s", per_day=False):
+    from google.genai import errors
+    quota_id = "GenerateRequestsPerDayPerProjectPerModel-FreeTier" if per_day else "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+    return errors.APIError(429, {"error": {"code": 429, "message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED", "details": [
+        {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": quota_id}]},
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay},
+    ]}})
+
+
+def test_daily_quota_resets_at_midnight_in_california():
+    from datetime import timezone
+    from core.brain.quota import next_pacific_midnight
+    winter = datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc)   # PST, UTC-8
+    summer = datetime(2026, 7, 1, 10, 0, tzinfo=timezone.utc)     # PDT, UTC-7
+    assert next_pacific_midnight(winter) == datetime(2026, 12, 25, 8, 0, tzinfo=timezone.utc)
+    assert next_pacific_midnight(summer) == datetime(2026, 7, 2, 7, 0, tzinfo=timezone.utc)
+    # Logo depois da meia-noite de lá, a próxima é no dia seguinte
+    assert next_pacific_midnight(datetime(2026, 12, 25, 8, 1, tzinfo=timezone.utc)).day == 26
+
+
+def test_retry_time_is_read_from_the_error():
+    from core.brain.quota import retry_after
+    assert retry_after(_quota_error("34s"), now=1000.0) == (1034.0, False)
+    assert retry_after(_quota_error("12.5s"), now=0.0) == (12.5, False)
+    reset, daily = retry_after(_quota_error("20s", per_day=True), now=datetime(2026, 12, 24, 10, 0).timestamp())
+    assert daily and reset > datetime(2026, 12, 24, 10, 0).timestamp() + 3600
+    from google.genai import errors
+    assert retry_after(errors.APIError(429, {"error": {"code": 429, "message": "x", "status": "X"}}), now=0.0) == (60.0, False)
+
+
+def _quota_brain(tmp_path, side_effect):
+    brain = _brain(tmp_path, [])
+    brain.client.models.generate_content.side_effect = side_effect
+    return brain
+
+
+def test_exhausted_quota_says_when_it_comes_back_and_shows_in_the_hud(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from core.config import config
+    monkeypatch.setattr(config, "gemini_fallback_models", [])
+    brain = _quota_brain(tmp_path, [_quota_error("90s")])
+    reply = asyncio.run(brain.process_user_intent("me conta uma piada"))["reply"]
+    assert reply == "A cota do Gemini acabou por agora, senhor. Volta em cerca de 2 minutos; os atalhos locais continuam funcionando."
+    status = brain.quota_status()
+    assert status["daily"] is False and status["retry_at"] > 0
+
+    # Quando o Gemini volta a responder, o aviso some
+    brain.client.models.generate_content.side_effect = [
+        SimpleNamespace(text="Pronto.", function_calls=[], candidates=[SimpleNamespace(content="t")])
+    ]
+    brain._cooldown.clear()
+    asyncio.run(brain.process_user_intent("me conta outra"))
+    assert brain.quota_status() is None
+
+
+def test_daily_quota_tells_the_local_reset_time(tmp_path, monkeypatch):
+    import asyncio
+    from core.config import config
+    monkeypatch.setattr(config, "gemini_fallback_models", [])
+    brain = _quota_brain(tmp_path, [_quota_error(per_day=True)])
+    reply = asyncio.run(brain.process_user_intent("me conta uma piada"))["reply"]
+    reset = datetime.fromtimestamp(brain.quota_status()["retry_at"] / 1000)
+    assert reply == f"A cota diária do Gemini acabou, senhor. Ela renova às {reset:%H:%M}; os atalhos locais continuam funcionando."
+    assert brain.quota_status()["daily"] is True
+
+
+def test_metrics_carry_the_quota_status(tmp_path):
+    import asyncio
+    from unittest.mock import MagicMock
+    from core.main import JarvisDaemon
+    sent = []
+
+    class Server:
+        async def broadcast(self, event, data):
+            sent.append(data)
+    daemon = JarvisDaemon.__new__(JarvisDaemon)
+    daemon.server, daemon.brain = Server(), _brain(tmp_path, [])
+    daemon.telemetry = MagicMock(get_system_metrics=lambda level: {})
+    daemon.focus = MagicMock(get_deep_work_status=lambda: {})
+    asyncio.run(daemon._broadcast_metrics())
+    assert sent[-1]["quota"] is None
+    daemon.brain._quota = (4102444800.0, True)
+    asyncio.run(daemon._broadcast_metrics())
+    assert sent[-1]["quota"] == {"retry_at": 4102444800000, "daily": True}
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

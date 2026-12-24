@@ -24,6 +24,12 @@ export interface HardwareMetrics {
   alert: TelemetryAlert | null;
 }
 
+/** Cota do Gemini esgotada: quando volta (ms desde 1970) e se é a diária */
+export interface QuotaStatus {
+  retry_at: number;
+  daily: boolean;
+}
+
 export interface FocusSession {
   endsAt: number;
   targetSeconds: number;
