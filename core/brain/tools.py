@@ -6,6 +6,7 @@ escreva-as para ele. Todo método devolve um texto com o resultado real da açã
 import asyncio
 import inspect
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -23,6 +24,21 @@ from core.system.clipboard_manager import ClipboardManager
 
 logger = logging.getLogger("ToolSet")
 
+WEEKDAYS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
+MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro",
+          "outubro", "novembro", "dezembro"]
+_PRIORITY = re.compile(r"^\s*-\s*\[ \]\s*🎯\s*\*\*(.+?)\*\*", re.MULTILINE)
+# Respostas de clima e agenda que significam "não deu": ficam fora do resumo
+_UNAVAILABLE = ("Não ", "Ainda não", "Só tenho", "De qual")
+
+
+def now() -> datetime:
+    return reminders.now()
+
+
+def _join(items: List[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " e " + items[-1]
+
 # Ferramentas expostas ao modelo e o texto mostrado no HUD enquanto cada uma roda
 TOOL_LABELS = {
     "activate_workspace": "Preparando o workspace",
@@ -33,6 +49,7 @@ TOOL_LABELS = {
     "get_exchange_rate": "Consultando a cotação",
     "get_agenda": "Lendo a agenda",
     "look_at_screen": "Olhando a tela",
+    "morning_briefing": "Preparando o resumo do dia",
     "create_calendar_event": "Preparando o evento",
     "play_music": "Procurando no Spotify",
     "media_control": "Controlando a música",
@@ -178,6 +195,47 @@ class ToolSet:
         if not city:
             return "De qual cidade, senhor?"
         return weather.report(city, int(days_ahead))
+
+    async def morning_briefing(self) -> str:
+        """Resumo do dia: clima, agenda, prioridades da Daily Note, lembretes de hoje e manchetes. Use quando o usuário der bom dia ou pedir o resumo do dia."""
+        moment = now()
+        greeting = "Bom dia" if moment.hour < 12 else "Boa tarde" if moment.hour < 18 else "Boa noite"
+        parts = [f"{greeting}, senhor. Hoje é {WEEKDAYS[moment.weekday()]}, {moment.day} de {MONTHS[moment.month - 1]}."]
+
+        async def optional(func, *args):
+            try:
+                return await asyncio.to_thread(func, *args)
+            except Exception as e:  # cada parte é opcional: uma fonte fora do ar não estraga o resumo
+                logger.warning(f"Resumo do dia sem {getattr(func, '__name__', func)}: {type(e).__name__}")
+                return None
+
+        async def nothing():
+            return None
+
+        city, calendar = config.home_city, config.calendar_ics_url
+        forecast, day, news = await asyncio.gather(
+            optional(weather.report, city) if city else nothing(),
+            optional(agenda.describe_day, calendar, 0) if calendar else nothing(),
+            optional(web.headlines, 3),
+        )
+        parts += [text for text in (forecast, day) if text and not text.startswith(_UNAVAILABLE)]
+
+        note = self.vault.read_note(f"Human/Journal/{moment:%Y-%m-%d}.md") or ""
+        priorities = [p.strip() for p in _PRIORITY.findall(note) if "definir prioridades" not in p.lower()]
+        if priorities:
+            label = "Sua prioridade" if len(priorities) == 1 else "Suas prioridades"
+            parts.append(f"{label}: {_join(priorities)}.")
+        else:
+            parts.append("Ainda não há prioridades na Daily Note de hoje.")
+
+        today = sorted((r for r in self.reminders.pending() if r.due_at.date() == moment.date()), key=lambda r: r.due_at)
+        if today:
+            label = "Lembrete de hoje" if len(today) == 1 else "Lembretes de hoje"
+            parts.append(f"{label}: " + "; ".join(f"às {r.due_at:%H:%M}, {r.text}" for r in today) + ".")
+
+        if news:
+            parts.append("Nas manchetes: " + "; ".join(news) + ".")
+        return " ".join(parts)
 
     async def look_at_screen(self, question: str = "") -> str:
         """Captura a tela do usuário e descreve o que aparece. Use só quando ele pedir para olhar a tela ou perguntar sobre algo que está nela.

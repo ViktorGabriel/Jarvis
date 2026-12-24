@@ -23,6 +23,7 @@ from core.system.cache import cached
 logger = logging.getLogger("WebSearch")
 
 NEWS_URL = "https://news.google.com/rss/search"
+TOP_NEWS_URL = "https://news.google.com/rss"
 BING_URL = "https://www.bing.com/search"
 MAX_NEWS = 6
 MAX_PAGES = 5
@@ -80,6 +81,14 @@ def _pages(query: str) -> List[str]:
         site = urlparse(item.findtext("link") or "").netloc.removeprefix("www.")
         lines.append(f"- {title} ({site}): {snippet}")
     return lines[:MAX_PAGES]
+
+
+@cached(seconds=30 * 60)
+def headlines(limit: int = 3) -> List[str]:
+    """Principais manchetes do Brasil agora, sem o nome do veículo (para serem faladas)."""
+    feed = _get(TOP_NEWS_URL, {"hl": "pt-BR", "gl": "BR", "ceid": "BR:pt-419"})
+    titles = [_clean(item.findtext("title")) for item in _items(feed)]
+    return [t.rsplit(" - ", 1)[0] for t in titles if t][:limit]
 
 
 def search(query: str) -> Dict[str, Any]:

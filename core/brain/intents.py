@@ -206,6 +206,12 @@ _SCREEN_LOOK = re.compile(
 _SCREEN_READ = re.compile(r"^(?:le|leia|ler) o que (?:esta|tem|aparece) n[ao] (?:minha )?tela$")
 
 
+_BRIEFING = re.compile(
+    r"^(?:bom dia|(?:me )?(?:da|de|faz|faca)? ?(?:o |um )?resumo (?:do dia|da manha|de hoje)"
+    r"|como (?:esta|vai ser|e) (?:o )?meu dia(?: hoje)?)$"
+)
+
+
 def _screen(command: str) -> Optional[Action]:
     if _SCREEN_LOOK.match(command):
         return "look_at_screen", {"question": ""}
@@ -398,6 +404,8 @@ def match_intent(text: str) -> Optional[Action]:
         found = action(match) if match else None
         if found:
             return found
+    if _BRIEFING.match(command):
+        return "morning_briefing", {}
     return (_reminder(command) or _memory(text) or _agenda(command) or _screen(command) or _weather(command)
             or _quote(command)
             or _music(command) or _website(text))

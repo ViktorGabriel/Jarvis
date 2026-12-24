@@ -911,6 +911,81 @@ def test_screen_shortcuts(text, expected):
     assert match_intent(text) == expected
 
 
+# ── Resumo da manhã ──────────────────────────────────────────────────────────
+_TOP_NEWS = """<rss><channel>
+<item><title>Banco Central mantém juros - G1</title><pubDate>Thu, 24 Dec 2026 09:00:00 GMT</pubDate></item>
+<item><title>Chuva forte em BH - Estado de Minas</title><pubDate>Thu, 24 Dec 2026 08:00:00 GMT</pubDate></item>
+<item><title>Atlético anuncia reforço - ge</title><pubDate>Thu, 24 Dec 2026 07:00:00 GMT</pubDate></item>
+<item><title>Quarta notícia - X</title><pubDate>Thu, 24 Dec 2026 06:00:00 GMT</pubDate></item>
+</channel></rss>"""
+
+
+def test_top_headlines_drop_the_source_name(monkeypatch):
+    from core.system import web_search
+    asked = []
+    monkeypatch.setattr(web_search, "_get", lambda url, params: asked.append((url, params)) or _TOP_NEWS)
+    assert web_search.headlines(3) == ["Banco Central mantém juros", "Chuva forte em BH", "Atlético anuncia reforço"]
+    assert asked[0][0] == "https://news.google.com/rss" and asked[0][1]["hl"] == "pt-BR"
+
+
+@pytest.fixture
+def morning(monkeypatch, tmp_path):
+    """Manhã de 24/12 às 7h com tudo configurado; cada fonte pode ser desligada no teste."""
+    from core.brain import tools as tools_module
+    from core.config import config
+    from core.obsidian.journal import JournalManager
+    from core.obsidian.vault_manager import ObsidianVaultManager
+    from core.system import agenda, reminders, web_search, weather
+    from core.system.reminders import ReminderStore
+    monkeypatch.setattr(tools_module, "now", lambda: datetime(2026, 12, 24, 7, 0))
+    monkeypatch.setattr(config, "home_city", "Contagem")
+    monkeypatch.setattr(config, "calendar_ics_url", "https://calendar.google.com/calendar/ical/x/private-abc/basic.ics")
+    monkeypatch.setattr(weather, "report", lambda city, days_ahead=0: f"Em {city} (MG), agora faz 19 graus.")
+    monkeypatch.setattr(agenda, "describe_day", lambda url, days_ahead=0: "Hoje o senhor tem 1 compromisso: 14:00, Dentista.")
+    monkeypatch.setattr(web_search, "headlines", lambda limit=3: ["Banco Central mantém juros", "Chuva forte em BH"])
+    vault = ObsidianVaultManager(tmp_path / "vault")
+    vault.write_note("Human/Journal/2026-12-24.md", "# Hoje\n- [ ] 🎯 **Fechar o relatório**\n- [ ] 🎯 **Revisar o PR**\n- [x] 🎯 **Feito**\n")
+    tools = _tools()
+    tools.vault, tools.journal = vault, JournalManager(vault)
+    tools.reminders = ReminderStore(tmp_path / "r.json")
+    tools.reminders.add("ligar para a Ana", datetime(2026, 12, 24, 15, 0))
+    tools.reminders.add("pagar o aluguel", datetime(2026, 12, 26, 9, 0))
+    return tools
+
+
+def test_morning_briefing_brings_the_whole_day(morning):
+    import asyncio
+    reply = asyncio.run(morning.morning_briefing())
+    assert reply == (
+        "Bom dia, senhor. Hoje é quinta-feira, 24 de dezembro. "
+        "Em Contagem (MG), agora faz 19 graus. "
+        "Hoje o senhor tem 1 compromisso: 14:00, Dentista. "
+        "Suas prioridades: Fechar o relatório e Revisar o PR. "
+        "Lembrete de hoje: às 15:00, ligar para a Ana. "
+        "Nas manchetes: Banco Central mantém juros; Chuva forte em BH."
+    )
+
+
+def test_morning_briefing_skips_what_is_missing_or_broken(morning, monkeypatch):
+    import asyncio
+    import httpx
+    from core.config import config
+    from core.system import web_search
+    monkeypatch.setattr(config, "home_city", "")
+    monkeypatch.setattr(config, "calendar_ics_url", "")
+    monkeypatch.setattr(web_search, "headlines", lambda limit=3: (_ for _ in ()).throw(httpx.ConnectError("sem rede")))
+    morning.vault.write_note("Human/Journal/2026-12-24.md", "# Hoje\n- [ ] 🎯 **Definir prioridades do dia**\n")
+    morning.reminders.cancel("ana")
+    reply = asyncio.run(morning.morning_briefing())
+    assert reply == "Bom dia, senhor. Hoje é quinta-feira, 24 de dezembro. Ainda não há prioridades na Daily Note de hoje."
+
+
+@pytest.mark.parametrize("text", ["bom dia", "Bom dia, Jarvis!", "resumo do dia", "me dá o resumo da manhã", "como está o meu dia?"])
+def test_morning_briefing_shortcuts(text):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == ("morning_briefing", {})
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig
