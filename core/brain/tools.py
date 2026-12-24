@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
-from core.system import weather
+from core.system import installed_apps, weather
 from core.system import web_search as web
 from core.system.app_launcher import AppLauncher
 from core.system.audio_controller import AudioFeedback
@@ -105,10 +105,10 @@ class ToolSet:
         return (await self.orchestrator.activate_workspace(mode))["reply"]
 
     def open_app(self, name: str) -> str:
-        """Abre um aplicativo do computador.
+        """Abre qualquer programa instalado no computador.
 
         Args:
-            name: 'spotify', 'obsidian', 'vscode', 'browser' ou 'terminal'.
+            name: Nome do programa como o usuário disse, como 'discord', 'calculadora' ou 'steam'. Para estes use o identificador: 'spotify', 'obsidian', 'vscode', 'browser' ou 'terminal'.
         """
         launchers = {
             "spotify": AppLauncher.launch_spotify,
@@ -119,7 +119,12 @@ class ToolSet:
         }
         launcher = launchers.get(name.lower().strip())
         if not launcher:
-            return f"Não sei abrir '{name}'. Disponíveis: {', '.join(launchers)}."
+            tool = installed_apps.windows_tool(name)
+            shortcut = None if tool else installed_apps.find_app(name)
+            if not tool and not shortcut:
+                return f"Não encontrei o programa '{name}' no menu Iniciar, senhor."
+            target, label = tool or (str(shortcut), shortcut.stem)
+            launcher = lambda: AppLauncher._open(target, label)  # noqa: E731
         result = launcher()
         app = result.get("app", name)
         if not result.get("success"):

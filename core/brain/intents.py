@@ -11,6 +11,7 @@ import unicodedata
 from typing import Any, Callable, List, Optional, Tuple
 
 from core.system.app_launcher import DOMAIN
+from core.system.installed_apps import WINDOWS_TOOLS
 from core.system.workspace_orchestrator import MODE_ALIASES
 
 
@@ -120,6 +121,7 @@ _RULES: List[Tuple[re.Pattern, Callable[[re.Match], Optional[Action]]]] = [
          lambda m: ("volume", {"action": "set", "percent": int(m[1])})),
 
         (rf"{_OPEN} (?:[oa] |uma )?({'|'.join(_APPS)})", lambda m: ("open_app", {"name": _APPS[m[1]]})),
+        (rf"{_OPEN} (?:[oa] )?({'|'.join(WINDOWS_TOOLS)})", lambda m: ("open_app", {"name": m[1]})),
 
         # Git e testes
         (r"git status|status do git|verificar git|o que foi alterado|quais arquivos foram modificados",

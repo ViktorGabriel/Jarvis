@@ -315,7 +315,7 @@ def test_any_site_opens_without_the_model(text, expected):
 @pytest.mark.parametrize("text", [
     "abre o arquivo main.py",
     "abre o main.py",
-    "abre a calculadora",
+    "abre a planilha de custos",
     "vai chover amanhã?",
 ])
 def test_open_requests_that_are_not_sites_go_to_the_model(text):

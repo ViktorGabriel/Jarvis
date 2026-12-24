@@ -38,6 +38,72 @@ def test_start_script_reinstalls_when_requirements_change():
     assert "copy /y core\\requirements.txt venv\\requirements.installed" in script
 
 
+# ── Programas instalados ─────────────────────────────────────────────────────
+@pytest.fixture
+def start_menu(monkeypatch, tmp_path):
+    from core.system import installed_apps
+    shared, user = tmp_path / "ProgramData", tmp_path / "AppData"
+    for folder, names in [
+        (shared / "Discord Inc", ["Discord.lnk", "Uninstall Discord.lnk"]),
+        (shared, ["Word.lnk", "WordPad.lnk", "LEIA-ME.txt"]),
+        (user / "Jogos", ["Steam.lnk", "Desinstalar Steam.lnk"]),
+    ]:
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (folder / name).write_text("")
+    monkeypatch.setattr(installed_apps, "start_menu_dirs", lambda: [shared, user])
+    installed_apps.clear_cache()
+    return tmp_path
+
+
+def test_installed_programs_are_found_by_name(start_menu):
+    from core.system.installed_apps import find_app
+    assert find_app("discord").name == "Discord.lnk"
+    assert find_app("Word").name == "Word.lnk"          # nome exato vence o parecido
+    assert find_app("o steam").name == "Steam.lnk"
+    assert find_app("dicord").name == "Discord.lnk"     # transcrição imperfeita
+    assert find_app("leia-me") is None                  # só atalhos
+    assert find_app("photoshop") is None
+
+
+def test_unreadable_start_menu_folder_is_skipped(start_menu, monkeypatch):
+    from core.system import installed_apps
+
+    class Locked:
+        def is_dir(self):
+            raise PermissionError("Acesso negado")
+    readable = installed_apps.start_menu_dirs()[1]
+    monkeypatch.setattr(installed_apps, "start_menu_dirs", lambda: [Locked(), readable])
+    installed_apps.clear_cache()
+    assert installed_apps.find_app("steam").name == "Steam.lnk"
+
+
+def test_uninstallers_are_never_opened(start_menu):
+    from core.system.installed_apps import index_apps
+    names = {p.name.lower() for p in index_apps().values()}
+    assert not any("uninstall" in n or "desinstalar" in n for n in names)
+
+
+def test_open_app_opens_any_installed_program(start_menu, isolated_machine):
+    from core.brain.tools import ToolSet
+    tools = ToolSet.__new__(ToolSet)
+    assert tools.open_app("Discord") == "Discord aberto, senhor."
+    assert isolated_machine[-1] == ("open", str(start_menu / "ProgramData/Discord Inc/Discord.lnk"))
+    assert tools.open_app("calculadora") == "Calculadora aberto, senhor."
+    assert isolated_machine[-1] == ("open", "calc.exe")
+    assert "Não encontrei o programa 'photoshop'" in tools.open_app("photoshop")
+
+
+@pytest.mark.parametrize("text, name", [
+    ("abre a calculadora", "calculadora"),
+    ("Jarvis, abrir o bloco de notas", "bloco de notas"),
+    ("abre o gerenciador de tarefas", "gerenciador de tarefas"),
+])
+def test_windows_tools_open_without_the_model(text, name):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == ("open_app", {"name": name})
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig
