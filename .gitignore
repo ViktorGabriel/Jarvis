@@ -12,6 +12,7 @@ __pycache__/
 # Node & Frontend
 node_modules/
 dist/
+release/
 build/
 .next/
 

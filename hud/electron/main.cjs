@@ -3,9 +3,10 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
+const { resolveRoot } = require('./home.cjs');
 const { loginItemOptions, startsHidden } = require('./startup.cjs');
 
-const ROOT = path.resolve(__dirname, '../..');
+const ROOT = resolveRoot({ isPackaged: app.isPackaged, dirname: __dirname, resourcesPath: process.resourcesPath, env: process.env });
 const ICON = path.join(__dirname, '../public/icon.png');
 const IS_DEV = process.env.JARVIS_DEV === '1';
 const DEV_URL = 'http://127.0.0.1:5173';
@@ -21,6 +22,7 @@ let restarts = 0;
 /** Mesma porta que o núcleo Python lê do .env. */
 function readPort() {
   if (process.env.WS_PORT) return Number(process.env.WS_PORT);
+  if (!ROOT) return 8765;
   try {
     const match = fs.readFileSync(path.join(ROOT, '.env'), 'utf8').match(/^\s*WS_PORT\s*=\s*["']?(\d+)/m);
     if (match) return Number(match[1]);
@@ -46,6 +48,10 @@ function isCoreRunning() {
 /** Sobe o núcleo junto com o HUD, a menos que ele já esteja rodando em outro terminal. */
 async function startCore() {
   if (isQuitting || (await isCoreRunning())) return;
+  if (!ROOT) {
+    console.error('[HUD] Pasta do Jarvis desconhecida: defina JARVIS_HOME ou reinstale a partir do projeto.');
+    return;
+  }
   const python = path.join(ROOT, 'venv/Scripts/python.exe');
   if (!fs.existsSync(python)) {
     console.error('[HUD] venv não encontrado. Rode o start.bat para preparar o ambiente.');

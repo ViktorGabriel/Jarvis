@@ -139,6 +139,17 @@ npm run build
 npm test
 ```
 
+### Instalador do Windows
+
+```powershell
+cd hud
+npm run dist
+```
+
+Gera `hud/release/Jarvis Setup 1.0.0.exe`, com atalho no menu Iniciar. O instalador leva só a interface:
+o núcleo continua nesta pasta (com o `venv` e o `.env`), e o caminho dela fica gravado no instalador.
+Se mover o projeto, gere o instalador de novo ou defina a variável `JARVIS_HOME` com a pasta nova.
+
 Se algo não responder, veja `logs/jarvis.log`.
 
 ### O Jarvis não me ouve?
