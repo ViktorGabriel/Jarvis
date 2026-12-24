@@ -1,4 +1,4 @@
-name: J.A.R.V.I.S. CI Pipeline
+name: CI
 
 on:
   push:
@@ -7,23 +7,51 @@ on:
     branches: [main]
 
 jobs:
-  test:
-    name: Automated Core & Governance Suite (Pytest)
+  core:
+    name: Núcleo (ruff, mypy, pytest)
     runs-on: windows-latest
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: 'pip'
 
-      - name: Install Dependencies
+      - name: Dependências
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Pytest Suite
-        run: pytest -v
+      - name: Lint (ruff)
+        run: python -m ruff check core tests
+
+      - name: Tipos (mypy)
+        run: python -m mypy
+
+      - name: Testes (pytest)
+        run: python -m pytest -q
+
+  hud:
+    name: Interface (vitest, build)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: hud
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: hud/package-lock.json
+
+      - name: Dependências
+        run: npm ci
+
+      - name: Testes (vitest)
+        run: npm test
+
+      - name: Tipos e build de produção
+        run: npm run build
