@@ -1,7 +1,7 @@
-import { AlertTriangle, ArrowUp, BellRing, Info } from 'lucide-react';
+import { ArrowUp } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import type { Jarvis } from '../hooks/useJarvisSocket';
-import type { Message } from '../types';
+import { MessageRow } from './MessageRow';
 import { QuotaNotice } from './QuotaNotice';
 
 const SUGGESTIONS = [
@@ -10,44 +10,6 @@ const SUGGESTIONS = [
   'Me ajude a planejar o dia de hoje',
   'Quais procedimentos você conhece?',
 ];
-
-function MessageRow({ message }: { message: Message }) {
-  const { sender, text, time, partial } = message;
-
-  if (sender === 'info' || sender === 'warning' || sender === 'reminder') {
-    const highlighted = sender !== 'info';
-    const [Icon, label] = {
-      info: [Info, 'Informação'],
-      warning: [AlertTriangle, 'Aviso'],
-      reminder: [BellRing, 'Lembrete'],
-    }[sender] as [typeof Info, string];
-    return (
-      <li className={`flex gap-2.5 text-sm ${highlighted ? 'text-gold' : 'text-muted'}`}>
-        <Icon size={16} className="mt-1 shrink-0" aria-label={label} />
-        <p>
-          {text} <time className="text-[13px] text-muted">{time}</time>
-        </p>
-      </li>
-    );
-  }
-
-  const isUser = sender === 'user';
-  return (
-    <li className={`max-w-[68ch] ${isUser ? 'self-end' : ''}`} aria-busy={partial || undefined}>
-      <p className={`mb-0.5 text-[13px] text-muted ${isUser ? 'text-right' : ''}`}>
-        <span className="font-medium">{isUser ? 'Você' : 'Jarvis'}</span> <time className="tabular-nums">{time}</time>
-      </p>
-      <p
-        className={`select-text whitespace-pre-wrap [overflow-wrap:anywhere] ${
-          isUser ? 'rounded-lg rounded-tr-none bg-seam px-3.5 py-2' : ''
-        }`}
-      >
-        {text}
-        {partial && <span className="ml-0.5 inline-block h-[1em] w-[2px] translate-y-[2px] animate-pulse bg-gold motion-reduce:animate-none" aria-hidden="true" />}
-      </p>
-    </li>
-  );
-}
 
 interface ConversationProps {
   jarvis: Jarvis;

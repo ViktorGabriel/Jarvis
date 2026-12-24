@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Notification, Tray, globalShortcut, ipcMain, session } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, clipboard, globalShortcut, ipcMain, session, shell } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
@@ -180,3 +180,14 @@ ipcMain.on('notify', (_event, title, body) => {
   notification.on('click', showWindow);
   notification.show();
 });
+
+// Links das respostas abrem no navegador padrão; só http(s), nunca file: ou programas
+ipcMain.on('open-link', (_event, url) => {
+  try {
+    const { protocol } = new URL(String(url));
+    if (protocol === 'http:' || protocol === 'https:') shell.openExternal(String(url));
+  } catch {
+    // não é uma URL
+  }
+});
+ipcMain.on('copy-text', (_event, text) => clipboard.writeText(String(text)));

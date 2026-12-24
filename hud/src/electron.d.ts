@@ -5,6 +5,8 @@ interface Window {
     togglePin: (pinned: boolean) => void;
     requestAttention: () => void;
     notify: (title: string, body: string) => void;
+    openLink: (url: string) => void;
+    copyText: (text: string) => void;
     onWindowShown: (callback: () => void) => () => void;
   };
 }
