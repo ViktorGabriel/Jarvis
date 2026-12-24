@@ -66,4 +66,6 @@ export interface Message {
   sender: 'user' | 'jarvis' | 'info' | 'warning' | 'reminder';
   text: string;
   time: string;
+  /** Resposta ainda chegando em streaming */
+  partial?: boolean;
 }

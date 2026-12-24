@@ -17,6 +17,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from core.config import config
+from core.api.streaming import ReplyStreamer
 from core.api.protocol import AgentState, EventType
 from core.api.server import JarvisServer
 from core.brain.intents import normalize
@@ -203,15 +204,25 @@ class JarvisDaemon:
             self._command_task = asyncio.current_task()
             await self.server.update_state(AgentState.THINKING, "Processando")
             try:
+                streamer = ReplyStreamer(
+                    f"jarvis_{uuid.uuid4().hex[:10]}", self.server.broadcast,
+                    self.voice_io.speak if self.speech_enabled else None,
+                )
                 result = {"reply": "Sim, senhor?"}  # só chamou pelo nome
                 if normalize(text) or self.brain.tools.dictation.active:
-                    result = await self.brain.process_user_intent(text)
-                reply = result["reply"]
-                if reply:
-                    await self._send_reply(reply)
-                if reply and not result.get("silent"):
-                    await self._say(reply)
+                    self.brain.stream_fn = streamer.feed
+                    try:
+                        result = await self.brain.process_user_intent(text)
+                    finally:
+                        self.brain.stream_fn = None
+                if result.get("silent"):
+                    streamer.speak = None
+                await streamer.finish(result["reply"])
+                if streamer.speaking:
+                    await self.server.update_state(AgentState.SPEAKING)
+                    await streamer.wait_spoken()
             except asyncio.CancelledError:
+                self.voice_io.stop_speaking()
                 await self._notify("Comando interrompido.")
             except Exception:
                 logger.exception("Falha ao processar comando")

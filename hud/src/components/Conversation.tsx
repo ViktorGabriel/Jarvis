@@ -12,7 +12,7 @@ const SUGGESTIONS = [
 ];
 
 function MessageRow({ message }: { message: Message }) {
-  const { sender, text, time } = message;
+  const { sender, text, time, partial } = message;
 
   if (sender === 'info' || sender === 'warning' || sender === 'reminder') {
     const highlighted = sender !== 'info';
@@ -33,7 +33,7 @@ function MessageRow({ message }: { message: Message }) {
 
   const isUser = sender === 'user';
   return (
-    <li className={`max-w-[68ch] ${isUser ? 'self-end' : ''}`}>
+    <li className={`max-w-[68ch] ${isUser ? 'self-end' : ''}`} aria-busy={partial || undefined}>
       <p className={`mb-0.5 text-[13px] text-muted ${isUser ? 'text-right' : ''}`}>
         <span className="font-medium">{isUser ? 'Você' : 'Jarvis'}</span> <time className="tabular-nums">{time}</time>
       </p>
@@ -43,6 +43,7 @@ function MessageRow({ message }: { message: Message }) {
         }`}
       >
         {text}
+        {partial && <span className="ml-0.5 inline-block h-[1em] w-[2px] translate-y-[2px] animate-pulse bg-gold motion-reduce:animate-none" aria-hidden="true" />}
       </p>
     </li>
   );

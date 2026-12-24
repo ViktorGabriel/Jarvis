@@ -3,6 +3,7 @@ import logging
 import re
 import time
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import httpx
@@ -12,12 +13,12 @@ from google.genai import errors, types
 from core.brain import intents
 from core.brain import quota
 from core.brain.history import ConversationHistory
-from core.obsidian.semantic import SemanticIndex
 from core.brain.prompts import JARVIS_SYSTEM_INSTRUCTION
 from core.brain.tools import TOOL_LABELS, UNTRUSTED_SOURCES, NotDone, ToolSet, needs_care
 from core.config import config
 from core.engineering.diff_engine import WorkspaceFiles
 from core.engineering.docker_manager import DockerManager
+from core.obsidian.semantic import SemanticIndex
 from core.obsidian.sop_manager import SOPManager
 from core.system.clipboard_manager import ClipboardManager
 from core.system.telemetry_service import TelemetryService
@@ -92,6 +93,8 @@ class GeminiBrain:
         )
         self._cooldown: Dict[str, float] = {}
         self._quota: Optional[Tuple[float, bool]] = None  # (volta em, é a diária)
+        # Recebe o texto do modelo aos pedaços; o daemon liga durante cada pedido
+        self.stream_fn: Optional[Callable[[str], Awaitable[None]]] = None
 
         self.client: Optional[genai.Client] = None
         if config.gemini_api_key:
@@ -103,7 +106,38 @@ class GeminiBrain:
             logger.warning("GEMINI_API_KEY não configurada: apenas os atalhos locais funcionam.")
 
     # ── Modelo ───────────────────────────────────────────────────────────────
-    async def _generate(self, contents: list, gen_config: types.GenerateContentConfig) -> Any:
+    async def _stream(self, model: str, contents: list, gen_config: types.GenerateContentConfig) -> Any:
+        """Lê a resposta aos pedaços, repassando o texto ao HUD, e a remonta como uma resposta comum."""
+        chunks = await asyncio.to_thread(
+            lambda: iter(self.client.models.generate_content_stream(model=model, contents=contents, config=gen_config))
+        )
+        texts: List[str] = []
+        calls: List[Any] = []
+        parts: List[Any] = []
+        while True:
+            try:
+                chunk = await asyncio.to_thread(next, chunks, None)
+            except (errors.APIError, httpx.HTTPError) as e:
+                if texts:  # parte da resposta já foi mostrada: trocar de modelo a repetiria
+                    raise ModelUnavailable("A conexão com o Gemini caiu no meio da resposta, senhor.") from e
+                raise
+            if chunk is None:
+                break
+            candidate = (getattr(chunk, "candidates", None) or [None])[0]
+            for part in getattr(getattr(candidate, "content", None), "parts", None) or []:
+                parts.append(part)
+                if getattr(part, "function_call", None):
+                    calls.append(part.function_call)
+                elif getattr(part, "text", None) and not getattr(part, "thought", False):
+                    texts.append(part.text)
+                    await self.stream_fn(part.text)
+        return SimpleNamespace(
+            text="".join(texts) or None,
+            function_calls=calls or None,
+            candidates=[SimpleNamespace(content=types.Content(role="model", parts=parts))],
+        )
+
+    async def _generate(self, contents: list, gen_config: types.GenerateContentConfig, stream: bool = False) -> Any:
         """Chama o Gemini, trocando de modelo quando um está fora do ar."""
         models = list(dict.fromkeys([config.gemini_model, *config.gemini_fallback_models]))
         now = time.time()
@@ -113,9 +147,12 @@ class GeminiBrain:
 
         for model in available:
             try:
-                response = await asyncio.to_thread(
-                    self.client.models.generate_content, model=model, contents=contents, config=gen_config
-                )
+                if stream:
+                    response = await self._stream(model, contents, gen_config)
+                else:
+                    response = await asyncio.to_thread(
+                        self.client.models.generate_content, model=model, contents=contents, config=gen_config
+                    )
                 self._quota = None
                 return response
             except errors.APIError as e:
@@ -288,7 +325,7 @@ class GeminiBrain:
 
         for _ in range(MAX_TOOL_STEPS):
             try:
-                response = await self._generate(contents, gen_config)
+                response = await self._generate(contents, gen_config, stream=self.stream_fn is not None)
             except ModelUnavailable:
                 # As ações já aconteceram: relatá-las é melhor que dizer que falhou
                 if results:

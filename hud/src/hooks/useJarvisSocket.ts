@@ -9,6 +9,7 @@ import type {
   QuotaStatus,
   VoiceStatus,
 } from '../types';
+import { upsertMessage } from '../lib/messages';
 
 const RECONNECT_MS = 2000;
 const MAX_MESSAGES = 300;
@@ -43,9 +44,7 @@ export function useJarvisSocket() {
   const volumeListener = useRef<(volume: number) => void>(() => {});
 
   const addMessage = useCallback((message: Message) => {
-    setMessages((prev) =>
-      prev.some((m) => m.id === message.id) ? prev : [...prev, message].slice(-MAX_MESSAGES),
-    );
+    setMessages((prev) => upsertMessage(prev, message, MAX_MESSAGES));
   }, []);
 
   useEffect(() => {
@@ -62,7 +61,7 @@ export function useJarvisSocket() {
           volumeListener.current(data.volume);
           break;
         case 'TRANSCRIPT':
-          addMessage(newMessage(data.sender, data.text, data.id));
+          addMessage({ ...newMessage(data.sender, data.text, data.id), partial: data.partial === true });
           break;
         case 'NOTIFICATION':
           addMessage(newMessage(data.level, data.message));

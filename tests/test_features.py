@@ -1041,10 +1041,14 @@ def test_dictation_needs_no_wake_word_and_stays_quiet(tmp_path):
     daemon._follow_up_until = 0
     daemon._command_lock, daemon._command_task = asyncio.Lock(), None
     daemon.interceptor = type("I", (), {"pending_tickets": {}})()
-    daemon.voice_io = type("V", (), {"stop_speaking": lambda self: None})()
-    async def say(text):
+
+    def speak(self, text):
+        import threading
         spoken.append(text)
-    daemon._say = say
+        done = threading.Event()
+        done.set()
+        return done
+    daemon.voice_io = type("V", (), {"stop_speaking": lambda self: None, "speak": speak})()
     asyncio.run(daemon._process_speech(b"wav"))
     assert any(d.get("text") == "lembrar de comprar café" for d in heard)   # entrou sem dizer "Jarvis"
     assert spoken == [] and not any(d.get("sender") == "jarvis" for d in heard)
@@ -1256,6 +1260,120 @@ def test_brain_embeds_with_the_configured_model(tmp_path):
     brain.client = None
     with pytest.raises(RuntimeError):
         brain._embed(["a"], "RETRIEVAL_QUERY")
+
+
+# ── Respostas em streaming ───────────────────────────────────────────────────
+def _chunk(text=None, call=None):
+    from types import SimpleNamespace
+    part = SimpleNamespace(text=text, thought=False, function_call=call)
+    return SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))])
+
+
+def _streaming_brain(tmp_path, streams):
+    brain = _brain(tmp_path, [])
+    brain.client.models.generate_content_stream.side_effect = [iter(s) if isinstance(s, list) else s for s in streams]
+    deltas = []
+
+    async def on_text(delta):
+        deltas.append(delta)
+    brain.stream_fn = on_text
+    return brain, deltas
+
+
+def test_model_text_is_streamed_as_it_arrives(tmp_path):
+    import asyncio
+    brain, deltas = _streaming_brain(tmp_path, [[_chunk("Olá, "), _chunk("senhor. "), _chunk("Tudo certo.")]])
+    reply = asyncio.run(brain.process_user_intent("me conta uma novidade"))["reply"]
+    assert deltas == ["Olá, ", "senhor. ", "Tudo certo."] and reply == "Olá, senhor. Tudo certo."
+    assert brain.client.models.generate_content.call_count == 0
+
+
+def test_streamed_tool_calls_run_and_only_text_reaches_the_hud(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    call = SimpleNamespace(name="get_exchange_rate", args={"currency": "dolar"})
+    brain, deltas = _streaming_brain(tmp_path, [[_chunk(call=call)], [_chunk("O dólar está em R$ 5,65.")]])
+    ran = []
+
+    async def fake_call(name, args):
+        ran.append((name, args))
+        return "O dólar está em R$ 5,65, alta de 0,06% hoje."
+    brain.tools.call = fake_call
+    reply = asyncio.run(brain.process_user_intent("e o dólar, como anda?"))["reply"]
+    assert ran == [("get_exchange_rate", {"currency": "dolar"})]
+    assert deltas == ["O dólar está em R$ 5,65."] and reply == "O dólar está em R$ 5,65."
+
+
+def test_streaming_falls_back_to_another_model_before_any_text(tmp_path, monkeypatch):
+    import asyncio
+    from google.genai import errors
+    from core.config import config
+    monkeypatch.setattr(config, "gemini_fallback_models", ["reserva"])
+
+    def failing():
+        raise errors.APIError(503, {"error": {"code": 503, "message": "sobrecarregado", "status": "UNAVAILABLE"}})
+        yield
+    brain, deltas = _streaming_brain(tmp_path, [failing(), [_chunk("Resposta da reserva.")]])
+    reply = asyncio.run(brain.process_user_intent("oi, tudo bem com você?"))["reply"]
+    assert reply == "Resposta da reserva." and deltas == ["Resposta da reserva."]
+    models = [c.kwargs["model"] for c in brain.client.models.generate_content_stream.call_args_list]
+    assert models[-1] == "reserva"
+
+
+def _streamer(speech=True):
+    import asyncio
+    from core.api.streaming import ReplyStreamer
+    sent, spoken = [], []
+
+    async def broadcast(event, data):
+        sent.append(dict(data))
+
+    def speak(text):
+        import threading
+        spoken.append(text)
+        done = threading.Event()
+        done.set()
+        return done
+    return ReplyStreamer("jarvis_1", broadcast, speak if speech else None), sent, spoken
+
+
+def test_speech_starts_with_the_first_complete_sentence():
+    import asyncio
+    streamer, sent, spoken = _streamer()
+
+    async def run():
+        await streamer.feed("Bom dia, senhor. Hoje faz")
+        assert spoken == ["Bom dia, senhor."]
+        await streamer.feed(" sol em Contagem! A máxima")
+        await streamer.finish("Bom dia, senhor. Hoje faz sol em Contagem! A máxima é de 30 graus.")
+    asyncio.run(run())
+    assert spoken == ["Bom dia, senhor.", "Hoje faz sol em Contagem!", "A máxima é de 30 graus."]
+    assert [d["id"] for d in sent] == ["jarvis_1"] * 3
+    assert sent[0] == {"id": "jarvis_1", "sender": "jarvis", "text": "Bom dia, senhor. Hoje faz", "partial": True}
+    assert sent[-1] == {"id": "jarvis_1", "sender": "jarvis",
+                        "text": "Bom dia, senhor. Hoje faz sol em Contagem! A máxima é de 30 graus."}
+
+
+def test_a_different_final_reply_is_shown_and_spoken_in_full():
+    import asyncio
+    streamer, sent, spoken = _streamer()
+
+    async def run():
+        await streamer.feed("Vou abrir o site agora. ")
+        await streamer.finish("Não fiz 'abrindo site' sem a sua confirmação, senhor.")
+    asyncio.run(run())
+    assert spoken == ["Vou abrir o site agora.", "Não fiz 'abrindo site' sem a sua confirmação, senhor."]
+    assert sent[-1]["text"] == "Não fiz 'abrindo site' sem a sua confirmação, senhor." and "partial" not in sent[-1]
+
+
+def test_local_replies_and_muted_speech_go_through_the_streamer():
+    import asyncio
+    streamer, sent, spoken = _streamer(speech=False)
+    asyncio.run(streamer.finish("O dólar está em R$ 5,65, alta de 0,06% hoje."))
+    assert spoken == [] and sent == [{"id": "jarvis_1", "sender": "jarvis", "text": "O dólar está em R$ 5,65, alta de 0,06% hoje."}]
+    quiet, sent2, spoken2 = _streamer()
+    asyncio.run(quiet.finish(""))
+    assert sent2 == [] and spoken2 == []
 
 
 # ── Modelos ──────────────────────────────────────────────────────────────────
