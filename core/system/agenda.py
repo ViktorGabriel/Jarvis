@@ -136,7 +136,8 @@ def _candidate(event: Event, day: date) -> bool:
 def _occurs(event: Event, day: date) -> bool:
     if not event.rule:
         if event.all_day:
-            return event.start.date() <= day < event.end.date()
+            end = event.end or event.start + timedelta(days=1)  # sem DTEND, o dia inteiro dura um dia
+            return event.start.date() <= day < end.date()
         return event.start.date() == day
     if day in event.exdates or not _candidate(event, day):
         return False

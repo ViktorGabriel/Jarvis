@@ -1,4 +1,3 @@
-import sys
 import winsound
 import threading
 

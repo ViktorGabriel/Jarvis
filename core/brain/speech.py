@@ -35,6 +35,12 @@ def to_speakable(text: str) -> str:
     return text
 
 
+def _required(model: Optional[Path]) -> Path:
+    if model is None:
+        raise RuntimeError("caminho do modelo Piper não configurado")
+    return model
+
+
 def resolve_engine(setting: str, piper_model: Path) -> str:
     """'piper' quando pedido (ou em 'auto') e instalado; senão 'sapi', que sempre existe no Windows."""
     setting = (setting or "auto").strip().lower()
@@ -81,7 +87,7 @@ class Speaker:
     def __init__(self, voice_name: str = "Daniel", engine: str = "sapi", piper_model: Optional[Path] = None):
         self.voice_name = voice_name
         self.engine = engine
-        self._piper_factory: Callable[[], Any] = lambda: PiperEngine(piper_model)
+        self._piper_factory: Callable[[], Any] = lambda: PiperEngine(_required(piper_model))
         self.on_start: Optional[Callable[[], None]] = None
         self.on_end: Optional[Callable[[], None]] = None
         # Cada fala carrega seu próprio cancelamento: um stop() seguido de speak() não se atropela

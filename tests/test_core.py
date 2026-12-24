@@ -1,4 +1,3 @@
-import os
 import shutil
 import pytest
 from pathlib import Path
@@ -52,7 +51,7 @@ def test_governance_safe_commands():
         assert risk == RiskLevel.SAFE, f"Comando seguro foi bloqueado indevidamente: {cmd}"
 
 def test_obsidian_vault_scaffolding():
-    vault = ObsidianVaultManager(vault_path=TEST_VAULT)
+    ObsidianVaultManager(vault_path=TEST_VAULT)
     assert (TEST_VAULT / "Human" / "Journal").exists()
     assert (TEST_VAULT / "Human" / "Inbox").exists()
     assert (TEST_VAULT / "Human" / "Projects").exists()
@@ -991,8 +990,6 @@ def test_governance_interceptor_timeout(monkeypatch):
 
     async def run_timeout_check():
         # Testa guard_command com timeout reduzido através de mock no wait_for
-        orig_wait_for = asyncio.wait_for
-
         async def mock_wait_for(fut, timeout):
             raise asyncio.TimeoutError()
 

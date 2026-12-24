@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # ── Dependências ─────────────────────────────────────────────────────────────
 def _requirements(path: Path):
-    lines = [l.split("#")[0].strip() for l in path.read_text(encoding="utf-8").splitlines()]
-    return [l for l in lines if l and not l.startswith("-r")]
+    lines = [line.split("#")[0].strip() for line in path.read_text(encoding="utf-8").splitlines()]
+    return [line for line in lines if line and not line.startswith("-r")]
 
 
 def test_runtime_dependencies_are_pinned():
@@ -24,7 +24,7 @@ def test_runtime_dependencies_are_pinned():
 
 
 def test_test_tools_stay_out_of_the_runtime():
-    runtime = {l.split("==")[0].lower() for l in _requirements(ROOT / "core/requirements.txt")}
+    runtime = {line.split("==")[0].lower() for line in _requirements(ROOT / "core/requirements.txt")}
     assert "pytest" not in runtime
     dev = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8")
     assert "pytest==" in dev and "-r core/requirements.txt" in dev
@@ -940,7 +940,7 @@ def morning(monkeypatch, tmp_path):
     from core.config import config
     from core.obsidian.journal import JournalManager
     from core.obsidian.vault_manager import ObsidianVaultManager
-    from core.system import agenda, reminders, web_search, weather
+    from core.system import agenda, web_search, weather
     from core.system.reminders import ReminderStore
     monkeypatch.setattr(tools_module, "now", lambda: datetime(2026, 12, 24, 7, 0))
     monkeypatch.setattr(config, "home_city", "Contagem")
@@ -1326,7 +1326,6 @@ def test_streaming_falls_back_to_another_model_before_any_text(tmp_path, monkeyp
 
 
 def _streamer(speech=True):
-    import asyncio
     from core.api.streaming import ReplyStreamer
     sent, spoken = [], []
 

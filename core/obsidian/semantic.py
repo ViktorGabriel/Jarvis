@@ -83,7 +83,7 @@ class SemanticIndex:
         for start in range(0, len(stale), BATCH):
             batch = stale[start:start + BATCH]
             vectors = self.embed([self._document(n) for n in batch], "RETRIEVAL_DOCUMENT")
-            for note, vector in zip(batch, vectors):
+            for note, vector in zip(batch, vectors, strict=True):  # um vetor por nota
                 self.vectors[note["path"]] = self._unit(vector)
                 self._modified[note["path"]] = note["modified"]
         if stale or removed:
@@ -99,7 +99,7 @@ class SemanticIndex:
             target = self._unit(self.embed([query], "RETRIEVAL_QUERY")[0])
             paths = list(self.vectors)
             scores = np.stack([self.vectors[p] for p in paths]) @ target
-        ranked = sorted(zip(paths, scores.tolist()), key=lambda item: item[1], reverse=True)
+        ranked = sorted(zip(paths, scores.tolist(), strict=True), key=lambda item: item[1], reverse=True)
         if not ranked:
             return []
         floor = max(MIN_SIMILARITY, ranked[0][1] - NEAR_BEST)

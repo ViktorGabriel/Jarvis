@@ -29,7 +29,7 @@ class ClipboardManager:
         content: Optional[str] = None
 
         try:
-            import pyperclip  # type: ignore
+            import pyperclip
             content = pyperclip.paste()
         except ImportError:
             logger.debug("pyperclip nao instalado - tentando fallback PowerShell.")
@@ -64,7 +64,7 @@ class ClipboardManager:
             return False
 
         try:
-            import pyperclip  # type: ignore
+            import pyperclip
             pyperclip.copy(text)
             logger.info(f"Clipboard atualizado via pyperclip ({len(text)} chars).")
             return True

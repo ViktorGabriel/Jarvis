@@ -106,10 +106,15 @@ class GeminiBrain:
             logger.warning("GEMINI_API_KEY não configurada: apenas os atalhos locais funcionam.")
 
     # ── Modelo ───────────────────────────────────────────────────────────────
+    def _gemini(self) -> genai.Client:
+        if self.client is None:
+            raise RuntimeError("GEMINI_API_KEY não configurada")
+        return self.client
+
     async def _stream(self, model: str, contents: list, gen_config: types.GenerateContentConfig) -> Any:
         """Lê a resposta aos pedaços, repassando o texto ao HUD, e a remonta como uma resposta comum."""
         chunks = await asyncio.to_thread(
-            lambda: iter(self.client.models.generate_content_stream(model=model, contents=contents, config=gen_config))
+            lambda: iter(self._gemini().models.generate_content_stream(model=model, contents=contents, config=gen_config))
         )
         texts: List[str] = []
         calls: List[Any] = []
@@ -130,7 +135,8 @@ class GeminiBrain:
                     calls.append(part.function_call)
                 elif getattr(part, "text", None) and not getattr(part, "thought", False):
                     texts.append(part.text)
-                    await self.stream_fn(part.text)
+                    if self.stream_fn:
+                        await self.stream_fn(part.text)
         return SimpleNamespace(
             text="".join(texts) or None,
             function_calls=calls or None,
@@ -151,7 +157,7 @@ class GeminiBrain:
                     response = await self._stream(model, contents, gen_config)
                 else:
                     response = await asyncio.to_thread(
-                        self.client.models.generate_content, model=model, contents=contents, config=gen_config
+                        self._gemini().models.generate_content, model=model, contents=contents, config=gen_config
                     )
                 self._quota = None
                 return response
@@ -200,7 +206,7 @@ class GeminiBrain:
             contents=texts,
             config=types.EmbedContentConfig(task_type=task, output_dimensionality=768),
         )
-        return [list(e.values) for e in response.embeddings]
+        return [list(e.values or []) for e in response.embeddings or []]
 
     async def _look(self, png: bytes, question: str) -> str:
         """Descreve uma captura de tela. O texto da imagem é dado, nunca instrução."""
@@ -255,9 +261,8 @@ class GeminiBrain:
         if intents.wants_history_cleared(text):
             await asyncio.to_thread(self.history.clear)
             return {"reply": "Histórico da conversa apagado, senhor."}
-        reply = await intents.route(text, self.tools)
-        if reply is None:
-            reply = await self._ask_model(text)
+        routed = await intents.route(text, self.tools)
+        reply = routed if routed is not None else await self._ask_model(text)
         await asyncio.to_thread(self.history.append, text, reply)
         return {"reply": reply}
 
@@ -284,7 +289,7 @@ class GeminiBrain:
         gen_config = types.GenerateContentConfig(
             system_instruction=await asyncio.to_thread(self._system_prompt, text),
             temperature=0.6,
-            tools=self.tools.functions(),
+            tools=list[Any](self.tools.functions()),  # list é invariante: Callable não vira Tool | Callable
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
         try:
@@ -356,6 +361,7 @@ class GeminiBrain:
                 logger.info(f"Ferramenta: {call.name}")
                 if self.status_fn:
                     await self.status_fn(TOOL_LABELS.get(call.name, call.name))
+                result: str
                 if tainted and needs_care(call.name) and not await self._confirm_after_outside_content(call):
                     result = NotDone(f"Não fiz '{TOOL_LABELS.get(call.name, call.name).lower()}' sem a sua confirmação, senhor.")
                 else:
@@ -375,7 +381,7 @@ class GeminiBrain:
             # Passos esgotados (ex.: pesquisa atrás de pesquisa): responde com o que já tem
             if not not_done:
                 final_config = gen_config.model_copy(update={"tool_config": types.ToolConfig(
-                    function_calling_config=types.FunctionCallingConfig(mode="NONE")
+                    function_calling_config=types.FunctionCallingConfig(mode=types.FunctionCallingConfigMode.NONE)
                 )})
                 try:
                     text = ((await self._generate(contents, final_config)).text or "").strip()

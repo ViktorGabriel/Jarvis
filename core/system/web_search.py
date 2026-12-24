@@ -13,7 +13,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urlparse
 
 import httpx
@@ -41,7 +41,7 @@ def _get(url: str, params: Dict[str, Any]) -> str:
     return response.text
 
 
-def _clean(text: str) -> str:
+def _clean(text: Optional[str]) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", text or ""))).strip()
 
 

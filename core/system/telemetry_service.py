@@ -229,7 +229,7 @@ class TelemetryService:
 
         if alert and alert.get("should_notify"):
             self.last_alert_time = now
-            self.last_alert_msg = alert["message"]
+            self.last_alert_msg = str(alert["message"])
 
         return alert
 

@@ -169,7 +169,7 @@ class ToolSet:
         Args:
             name: Nome do programa como o usuário disse, como 'discord', 'calculadora' ou 'steam'. Para estes use o identificador: 'spotify', 'obsidian', 'vscode', 'browser' ou 'terminal'.
         """
-        launchers = {
+        launchers: Dict[str, Callable[[], Dict[str, Any]]] = {
             "spotify": AppLauncher.launch_spotify,
             "obsidian": lambda: AppLauncher.launch_obsidian(str(config.obsidian_vault_path)),
             "vscode": lambda: AppLauncher.launch_vscode(str(self.git.workspace_root)),
@@ -180,9 +180,12 @@ class ToolSet:
         if not launcher:
             tool = installed_apps.windows_tool(name)
             shortcut = None if tool else installed_apps.find_app(name)
-            if not tool and not shortcut:
+            if tool:
+                target, label = tool
+            elif shortcut:
+                target, label = str(shortcut), shortcut.stem
+            else:
                 return f"Não encontrei o programa '{name}' no menu Iniciar, senhor."
-            target, label = tool or (str(shortcut), shortcut.stem)
             launcher = lambda: AppLauncher._open(target, label)  # noqa: E731
         result = launcher()
         app = result.get("app", name)

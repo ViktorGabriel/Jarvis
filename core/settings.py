@@ -5,7 +5,7 @@ Valem por cima do .env. Segredos (chave da API) e opções técnicas continuam s
 import json
 import logging
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("Settings")
 

@@ -36,7 +36,7 @@ def might_be_wake(heard: str, wake_word: str) -> bool:
     target = _plain(wake_word).strip()
     if target == "jarvis" and ("ja" in words or JARVIS_SOUNDALIKES & set(words)):
         return True
-    candidates = words + [a + b for a, b in zip(words, words[1:])]  # "ja vi" -> "javi"
+    candidates = words + [a + b for a, b in zip(words, words[1:], strict=False)]  # "ja vi" -> "javi"
     return any(SequenceMatcher(None, c, target).ratio() >= MIN_SIMILARITY for c in candidates)
 
 

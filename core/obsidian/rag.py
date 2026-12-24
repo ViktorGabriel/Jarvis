@@ -1,6 +1,6 @@
 import re
 import unicodedata
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 from core.obsidian.memory import MEMORY_NOTE, LongTermMemory
 from core.obsidian.vault_manager import ObsidianVaultManager
@@ -38,13 +38,13 @@ class VaultRAG:
             self._cache[note["path"]] = cached
         return cached[1], cached[2]
 
-    def search_context(self, query: str, limit: int = 5) -> List[Dict[str, str]]:
+    def search_context(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
         """Notas mais relevantes, com o trecho onde os termos aparecem."""
         terms = {t for t in re.findall(r"\w+", _fold(query)) if len(t) > 2 and t not in _STOPWORDS}
         if not terms:
             return []
 
-        results = []
+        results: List[Dict[str, Any]] = []
         for note in self.vault.list_notes():
             content, folded = self._load(note)
             title = _fold(note["title"])

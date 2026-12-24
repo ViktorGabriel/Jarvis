@@ -1,0 +1,14 @@
+# Lint do núcleo e dos testes: erros reais (pyflakes, pycodestyle, bugbear), sem guerra de estilo
+target-version = "py312"
+line-length = 130
+extend-exclude = ["hud", "models", "vault", "data"]
+
+[lint]
+select = ["E", "F", "W", "B"]
+ignore = [
+    "E501",  # linhas longas: o formatador do editor cuida
+]
+
+[lint.per-file-ignores]
+"core/main.py" = ["E402"]    # ajusta o sys.path antes de importar o próprio pacote
+"tests/*" = ["E731", "B011"]  # lambdas como dublês; assert False em testes

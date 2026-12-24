@@ -124,6 +124,10 @@ No cofre, `Human/` guarda as suas notas (Inbox, Journal, Projects) e `Machine/` 
 # Testes do núcleo: não abrem programas nem tocam no seu cofre
 .\venv\Scripts\python -m pytest tests
 
+# Lint e tipos do núcleo (pip install -r requirements-dev.txt)
+.\venv\Scripts\python -m ruff check core tests
+.\venv\Scripts\python -m mypy
+
 # Interface com recarregamento automático (também inicia o núcleo)
 cd hud
 npm run dev
