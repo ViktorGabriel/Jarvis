@@ -163,6 +163,39 @@ def _website(text: str) -> Optional[Action]:
     return ("open_website", {"url": target}) if target and (said_site or is_address) else None
 
 
+# Clima: "como está o clima em Contagem", "vai chover em BH amanhã".
+# Exige a cidade e fica longe de "tempo de execução" e "temperatura da cpu".
+_DAY = r"(hoje|agora|amanha|depois de amanha)"
+_HOW = r"(?:como (?:esta|ta|vai estar|vai ficar|fica|sera) )"
+_WEATHER = re.compile(
+    r"^(?:"
+    rf"{_HOW}?(?:o )?clima|(?:qual (?:e |sera )?)?(?:a )?previsao(?: do tempo)?|{_HOW}o tempo"
+    rf"|(?:qual (?:e |esta )?)?(?:a )?temperatura|vai chover|(?:esta|ta) chovendo|chove"
+    rf")(?: {_DAY})? (em|no|na|para|pra|de|do|da) ([a-z][a-z -]*?)(?: {_DAY})?$"
+)
+_DAYS_AHEAD = {"hoje": 0, "agora": 0, "amanha": 1, "depois de amanha": 2}
+# Lugares que não são cidade: "o clima no trabalho" segue para o modelo
+_NOT_CITIES = {
+    "trabalho", "empresa", "escritorio", "casa", "reuniao", "time", "equipe", "sala", "aqui",
+    "faculdade", "escola", "familia", "projeto", "cpu", "processador", "maquina", "pc", "computador",
+}
+
+
+def _weather(command: str) -> Optional[Action]:
+    match = _WEATHER.match(command)
+    if not match:
+        return None
+    preposition, city = match[2], match[3].strip()
+    city_words = city.split()
+    if (
+        not city or len(city_words) > 4 or city_words[-1] in _NOT_CITIES or city_words[0] in _NOT_CITIES
+        or (preposition in ("de", "do", "da") and "temperatura" in command)
+    ):
+        return None
+    days = _DAYS_AHEAD[match[1] or match[4] or "hoje"]
+    return "get_weather", {"city": city, "days_ahead": days}
+
+
 _MIC_CHECK = re.compile(
     r"^(?:alo|testando|teste de (?:microfone|audio|som)"
     r"|(?:(?:voce|vc) )?(?:(?:esta|ta|consegue) )?me (?:ouve|ouvindo|ouvir|escuta|escutando|escutar))$"
@@ -190,7 +223,7 @@ def match_intent(text: str) -> Optional[Action]:
         found = action(match) if match else None
         if found:
             return found
-    return _website(text)
+    return _weather(command) or _website(text)
 
 
 async def route(text: str, tools: Any) -> Optional[str]:

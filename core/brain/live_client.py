@@ -37,7 +37,8 @@ NO_SPEECH = "SEM_FALA"
 # "Abrindo o site, senhor." sem chamar ferramenta: o modelo anunciou e não fez
 _ANNOUNCED_ACTION = re.compile(
     r"^(?:(?:ok|certo|claro|pronto|perfeito|entendido) (?:senhor )?)?"
-    r"(?:vou abrir|abrindo|abrirei|estou abrindo|ja abri|abri\b|aberto)"
+    r"(?:vou abrir|abrindo|abrirei|estou abrindo|ja abri|abri\b|aberto"
+    r"|vou (?:pesquisar|buscar|procurar|consultar|verificar)|(?:estou )?(?:pesquisando|buscando|consultando))"
 )
 _DO_IT_NOW = (
     "Você anunciou a ação, mas não chamou nenhuma ferramenta. Chame a ferramenta agora. "
@@ -225,7 +226,7 @@ class GeminiBrain:
                 text = (response.text or "").strip()
                 if previous_calls is None and _ANNOUNCED_ACTION.match(intents.normalize(text)):
                     if nudged:
-                        return "Não cheguei a abrir nada, senhor. Pode repetir o pedido com o nome do site?"
+                        return "Não cheguei a fazer isso, senhor. Pode repetir o pedido?"
                     nudged = True
                     contents.append(response.candidates[0].content)
                     contents.append(types.Content(role="user", parts=[types.Part(text=_DO_IT_NOW)]))
@@ -253,5 +254,17 @@ class GeminiBrain:
             # Devolve o turno do modelo intacto: ele carrega as assinaturas de raciocínio
             contents.append(response.candidates[0].content)
             contents.append(types.Content(role="user", parts=parts))
+        else:
+            # Passos esgotados (ex.: pesquisa atrás de pesquisa): responde com o que já tem
+            if not not_done:
+                final_config = gen_config.model_copy(update={"tool_config": types.ToolConfig(
+                    function_calling_config=types.FunctionCallingConfig(mode="NONE")
+                )})
+                try:
+                    text = ((await self._generate(contents, final_config)).text or "").strip()
+                    if text:
+                        return text
+                except ModelUnavailable:
+                    pass
 
-        return "\n".join(results)
+        return "\n".join(not_done or results)

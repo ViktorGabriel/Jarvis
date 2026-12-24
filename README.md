@@ -46,8 +46,11 @@ O reator mostra o que está acontecendo. As 60 marcas externas contam a sessão 
 | Infraestrutura | "Status dos containers", "O Postgres está respondendo?", "Reinicie o Redis" |
 | Rotinas | "Quais procedimentos você conhece?", "Simular procedimento limpeza-ambiente" |
 | Computador | "Como está o computador?", "O que está consumindo memória?", "Explique o erro que eu copiei" |
+| Clima e pesquisa | "Como está o clima em Contagem?", "Vai chover em BH amanhã?", "Qual a cotação do dólar?", "Quem ganhou o jogo do Galo?" |
 
 Os pedidos frequentes são resolvidos por atalhos locais, sem chamar o Gemini. Os modos de trabalho ficam em [`core/system/workspaces.json`](core/system/workspaces.json).
+
+O clima vem do [Open-Meteo](https://open-meteo.com/). A pesquisa usa os feeds do Google Notícias e do Bing, e o Gemini resume os resultados. Nenhum dos dois pede chave.
 
 ## O que precisa de autorização
 
@@ -76,6 +79,7 @@ Os pedidos frequentes são resolvidos por atalhos locais, sem chamar o Gemini. O
 | `SPEECH_ENABLED` | `1` | Respostas em voz alta ao abrir |
 | `SPEECH_VOICE` | `Daniel` | Parte do nome de uma voz instalada no Windows |
 | `WAKE_WORD` | `jarvis` | Palavra de ativação; `off` atende a qualquer frase |
+| `HOME_CITY` | | Cidade do clima quando a pergunta não diz qual, como `Contagem, MG` |
 | `WS_HOST`, `WS_PORT` | `127.0.0.1`, `8765` | Endereço do núcleo |
 
 **Privacidade e cota:** com o microfone ligado, cada frase captada é enviada ao Gemini para transcrição, inclusive as que não eram para o Jarvis. É a transcrição que revela se a palavra de ativação foi dita. Isso também consome a cota gratuita. Se preferir, use `MIC_ENABLED=0` e ligue o microfone pelo botão quando precisar.
