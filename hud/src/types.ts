@@ -41,6 +41,23 @@ export interface WeatherSnapshot {
   rain: number;
 }
 
+/** Opções editáveis pelo HUD (data/settings.json, por cima do .env) */
+export interface SettingsValues {
+  home_city: string;
+  wake_word: string;
+  local_wake_word: boolean;
+  speech_engine: 'auto' | 'piper' | 'sapi';
+  speech_voice: string;
+  calendar_ics_url: string;
+}
+
+export interface SettingsState {
+  values: SettingsValues;
+  /** Opções que só valem depois de reiniciar */
+  restart: (keyof SettingsValues)[];
+  errors: string[];
+}
+
 export interface FocusSession {
   endsAt: number;
   targetSeconds: number;

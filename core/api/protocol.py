@@ -25,6 +25,7 @@ class EventType(str, Enum):
     NOTIFICATION = "NOTIFICATION"
     HISTORY = "HISTORY"
     WEATHER = "WEATHER"
+    SETTINGS = "SETTINGS"
 
     # HUD -> Servidor
     USER_INPUT = "USER_INPUT"
@@ -34,3 +35,4 @@ class EventType(str, Enum):
     DEEP_WORK_TOGGLE = "DEEP_WORK_TOGGLE"
     MIC_TOGGLE = "MIC_TOGGLE"
     SPEECH_TOGGLE = "SPEECH_TOGGLE"
+    SETTINGS_UPDATE = "SETTINGS_UPDATE"

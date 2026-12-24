@@ -19,6 +19,7 @@ if str(ROOT_DIR) not in sys.path:
 from core.config import config
 from core.api.streaming import ReplyStreamer
 from core.brain.wake_word import load_filter
+from core.settings import UserSettings
 from core.api.protocol import AgentState, EventType
 from core.api.server import JarvisServer
 from core.brain.intents import normalize
@@ -74,6 +75,8 @@ def has_wake_word(text: str, wake_word: str) -> bool:
 
 class JarvisDaemon:
     def __init__(self):
+        self.settings = UserSettings(config.data_dir / "settings.json")
+        self.settings.apply(config)  # antes de tudo: o que foi salvo pelo HUD vale por cima do .env
         self.server = JarvisServer(host=config.ws_host, port=config.ws_port)
         self.server.on_message_callback = self.handle_hud_message
         self.server.on_connect_callback = self._sync_client
@@ -289,12 +292,27 @@ class JarvisDaemon:
                 self.voice_io.stop_speaking()
             await self.server.broadcast(EventType.VOICE_STATUS, self._voice_status())
 
+        elif event == EventType.SETTINGS_UPDATE.value:
+            await self._update_settings(data.get("changes") or {})
+
+    async def _update_settings(self, changes: dict):
+        old_word, old_city = config.wake_word, config.home_city
+        errors = await asyncio.to_thread(self.settings.update, config, changes) if isinstance(changes, dict) else []
+        if config.wake_word != old_word:
+            if config.local_wake_word:
+                self.wake_filter = await asyncio.to_thread(load_filter, config.vosk_model_path, config.wake_word)
+            await self.server.broadcast(EventType.VOICE_STATUS, self._voice_status())
+        if config.home_city != old_city:
+            self._weather_at = 0.0  # a próxima volta do laço busca o clima da cidade nova
+        await self.server.broadcast(EventType.SETTINGS, {**self.settings.snapshot(config), "errors": errors})
+
     # ── Sincronização com o HUD ──────────────────────────────────────────────
     async def _sync_client(self, ws: Any):
         """Um HUD recém-aberto precisa ver o que já estava pendente."""
         await self.server.send_to(ws, EventType.VOICE_STATUS, self._voice_status())
         await self.server.send_to(ws, EventType.HISTORY, {"messages": self.brain.history.as_messages()})
         await self.server.send_to(ws, EventType.WEATHER, {"weather": self._weather})
+        await self.server.send_to(ws, EventType.SETTINGS, {**self.settings.snapshot(config), "errors": []})
         for ticket in list(self.interceptor.pending_tickets.values()):
             await self.server.send_to(ws, EventType.SAFETY_APPROVAL_REQUEST, ticket.to_event())
         for entry in list(self.files.pending.values()):

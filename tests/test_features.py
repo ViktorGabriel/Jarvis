@@ -460,8 +460,11 @@ def test_reopened_hud_receives_the_previous_conversation(tmp_path):
     daemon.interceptor = type("I", (), {"pending_tickets": {}})()
     daemon.files = type("F", (), {"pending": {}})()
     daemon._weather = {"city": "Contagem (MG)", "temperature": 24}
+    from core.settings import UserSettings
+    daemon.settings = UserSettings(tmp_path / "settings.json")
     asyncio.run(daemon._sync_client(object()))
     assert (EventType.WEATHER, {"weather": daemon._weather}) in sent
+    assert [d for e, d in sent if e == EventType.SETTINGS][0]["values"]["wake_word"]
     history = [d for e, d in sent if e == EventType.HISTORY][0]["messages"]
     assert [(m["sender"], m["text"]) for m in history] == [("user", "meu projeto se chama Atlas"), ("jarvis", "Anotado.")]
     assert all(m["id"] and m["time"] for m in history)
@@ -1687,6 +1690,80 @@ def test_daemon_sends_weather_to_the_hud_and_refreshes_it(tmp_path, monkeypatch)
     monkeypatch.setattr(config, "home_city", "")
     asyncio.run(daemon._refresh_weather(now=5000.0))
     assert sent[-1] == (EventType.WEATHER, {"weather": None})
+
+
+# ── Configurações pelo HUD ───────────────────────────────────────────────────
+def test_settings_file_overrides_the_env_and_survives_a_restart(tmp_path, monkeypatch):
+    from core.config import config
+    from core.settings import UserSettings
+    monkeypatch.setattr(config, "home_city", "Belo Horizonte")
+    monkeypatch.setattr(config, "wake_word", "jarvis")
+    settings = UserSettings(tmp_path / "settings.json")
+    assert settings.update(config, {"home_city": "  Contagem ", "wake_word": "Sexta"}) == []
+    assert (config.home_city, config.wake_word) == ("Contagem", "sexta")
+    monkeypatch.setattr(config, "home_city", "Belo Horizonte")          # reinício: volta o .env
+    UserSettings(tmp_path / "settings.json").apply(config)
+    assert config.home_city == "Contagem"
+
+
+def test_invalid_settings_are_refused_with_a_reason(tmp_path, monkeypatch):
+    from core.config import config
+    from core.settings import UserSettings
+    monkeypatch.setattr(config, "speech_engine", "auto")
+    settings = UserSettings(tmp_path / "settings.json")
+    errors = settings.update(config, {"wake_word": "   ", "speech_engine": "robô", "gemini_api_key": "x", "calendar_ics_url": "ftp://a"})
+    assert errors == [
+        "Palavra de ativação: escreva uma palavra ou off.",
+        "Voz: escolha auto, piper ou sapi.",
+        "Agenda: use o endereço https do calendário.",
+    ]
+    assert config.speech_engine == "auto" and not (tmp_path / "settings.json").exists()
+
+
+def test_settings_snapshot_lists_what_needs_a_restart(tmp_path, monkeypatch):
+    from core.config import config
+    from core.settings import UserSettings
+    monkeypatch.setattr(config, "calendar_ics_url", "")
+    snap = UserSettings(tmp_path / "s.json").snapshot(config)
+    assert set(snap["values"]) == {"home_city", "wake_word", "local_wake_word", "speech_engine", "speech_voice", "calendar_ics_url"}
+    assert set(snap["restart"]) == {"local_wake_word", "speech_engine", "speech_voice"}
+
+
+def test_corrupted_settings_file_is_ignored(tmp_path, monkeypatch):
+    from core.config import config
+    from core.settings import UserSettings
+    monkeypatch.setattr(config, "home_city", "Contagem")
+    (tmp_path / "settings.json").write_text("{ não é json", encoding="utf-8")
+    UserSettings(tmp_path / "settings.json").apply(config)
+    assert config.home_city == "Contagem"
+
+
+def test_daemon_applies_settings_from_the_hud(tmp_path, monkeypatch):
+    import asyncio
+    from core.api.protocol import EventType
+    from core.config import config
+    from core.main import JarvisDaemon
+    from core.settings import UserSettings
+    import core.main as main
+    sent, loaded = [], []
+    monkeypatch.setattr(config, "wake_word", "jarvis")
+    monkeypatch.setattr(config, "local_wake_word", True)
+    monkeypatch.setattr(main, "load_filter", lambda path, word: loaded.append(word) or f"filtro-{word}")
+
+    class Server:
+        async def broadcast(self, event, data):
+            sent.append((event, data))
+    daemon = JarvisDaemon.__new__(JarvisDaemon)
+    daemon.server, daemon.settings = Server(), UserSettings(tmp_path / "settings.json")
+    daemon._weather_at, daemon.wake_filter = 1234.0, None
+    daemon._voice_status = lambda: {"wake_word": config.wake_word}
+    asyncio.run(daemon.handle_hud_message({"event": "SETTINGS_UPDATE", "data": {"changes": {"wake_word": "sexta", "home_city": "Betim"}}}))
+    assert loaded == ["sexta"] and daemon.wake_filter == "filtro-sexta"
+    assert daemon._weather_at == 0.0                                   # clima da cidade nova na próxima volta
+    events = [e for e, _ in sent]
+    assert EventType.SETTINGS in events and EventType.VOICE_STATUS in events
+    settings_event = [d for e, d in sent if e == EventType.SETTINGS][0]
+    assert settings_event["values"]["home_city"] == "Betim" and settings_event["errors"] == []
 
 
 # ── Modelos ──────────────────────────────────────────────────────────────────

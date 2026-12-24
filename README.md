@@ -69,6 +69,8 @@ O clima vem do [Open-Meteo](https://open-meteo.com/). A pesquisa usa os feeds do
 
 ## Configuração (`.env`)
 
+Cidade padrão, palavra de ativação, pré-filtro local, voz e agenda também mudam pela engrenagem no topo do HUD. Essas escolhas ficam em `data/settings.json` e valem por cima do `.env`; a chave da API fica só no `.env`.
+
 | Variável | Padrão | Para que serve |
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | | Chave do Google AI Studio. Sem ela, só os atalhos locais funcionam |
