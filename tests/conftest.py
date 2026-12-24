@@ -13,6 +13,7 @@ def isolated_machine(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "obsidian_vault_path", tmp_path / "config_vault")
     monkeypatch.setattr(config, "data_dir", tmp_path / "data")
     monkeypatch.setattr(config, "gemini_api_key", "")
+    monkeypatch.setattr(config, "speech_threshold", None)  # calibração automática, seja qual for o .env
 
     # Nenhum teste depende da internet: quem precisa de uma API simula a resposta
     def offline(*args, **kwargs):

@@ -1376,6 +1376,57 @@ def test_local_replies_and_muted_speech_go_through_the_streamer():
     assert sent2 == [] and spoken2 == []
 
 
+# ── Calibração do microfone ──────────────────────────────────────────────────
+def test_threshold_follows_the_room_noise():
+    from core.brain.voice_io import DEFAULT_THRESHOLD, NoiseFloor
+    quiet = NoiseFloor()
+    assert quiet.threshold == DEFAULT_THRESHOLD                # antes de medir, o padrão
+    for _ in range(40):
+        quiet.observe(1.0)
+    assert 5.0 <= quiet.threshold < DEFAULT_THRESHOLD          # sala silenciosa: ouve voz baixa
+
+    noisy = NoiseFloor()
+    for _ in range(40):
+        noisy.observe(10.0)                                    # ventilador ligado
+    assert noisy.threshold > 20.0                              # o ventilador não vira "fala"
+
+
+def test_speech_does_not_raise_the_noise_floor():
+    from core.brain.voice_io import NoiseFloor
+    floor = NoiseFloor()
+    for _ in range(40):
+        floor.observe(2.0)
+    before = floor.threshold
+    for _ in range(200):
+        floor.observe(60.0)                                    # alguém falando sem parar
+    assert floor.threshold == before
+
+
+def test_a_fixed_threshold_in_the_env_disables_calibration(monkeypatch):
+    from core.brain.voice_io import NoiseFloor, VoiceIO
+    from core.config import config
+    monkeypatch.setattr(config, "speech_threshold", 18.0)
+    voice = VoiceIO()
+    for _ in range(50):
+        voice.noise.observe(1.0)
+    assert voice.speech_threshold == 18.0
+    monkeypatch.setattr(config, "speech_threshold", None)
+    assert VoiceIO().speech_threshold == NoiseFloor().threshold
+
+
+def test_quiet_voice_is_heard_after_calibrating_a_silent_room():
+    import numpy as np
+    from core.brain.voice_io import VoiceIO
+    voice = VoiceIO()
+    voice.on_phrase_recorded = lambda wav: None
+    silence = np.full((1024, 1), 0.002, dtype=np.float32)     # volume ~0,8
+    for _ in range(40):
+        voice._audio_input_callback(silence, 1024, None, None)
+    soft = np.full((1024, 1), 0.022, dtype=np.float32)        # volume ~8,8: abaixo do antigo limiar fixo de 12
+    voice._audio_input_callback(soft, 1024, None, None)
+    assert voice._is_speaking_active
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

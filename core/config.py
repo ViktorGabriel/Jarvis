@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
@@ -55,6 +55,10 @@ class JarvisConfig(BaseModel):
     home_city: str = Field(default_factory=lambda: _env("HOME_CITY"))
     # Endereço secreto iCal do Google Agenda: só leitura
     calendar_ics_url: str = Field(default_factory=lambda: _env("GOOGLE_CALENDAR_ICS_URL"))
+    # Volume (0-100) que conta como fala. Vazio: calibrado pelo ruído da sala
+    speech_threshold: Optional[float] = Field(
+        default_factory=lambda: float(_env("SPEECH_THRESHOLD")) if _env("SPEECH_THRESHOLD") else None
+    )
     gemini_embedding_model: str = Field(default_factory=lambda: _env("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001"))
 
 
