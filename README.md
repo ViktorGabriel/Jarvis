@@ -72,7 +72,8 @@ O clima vem do [Open-Meteo](https://open-meteo.com/). A pesquisa usa os feeds do
 | Variável | Padrão | Para que serve |
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | | Chave do Google AI Studio. Sem ela, só os atalhos locais funcionam |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Modelo principal; se falhar, outros são tentados |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Modelo principal; se falhar, os de reserva são tentados |
+| `GEMINI_FALLBACK_MODELS` | 4 modelos Flash | Modelos de reserva, separados por vírgula, na ordem de tentativa |
 | `GEMINI_TIMEOUT` | `25` | Limite em segundos por chamada |
 | `OBSIDIAN_VAULT_PATH` | `./vault` | Pasta do seu cofre |
 | `MIC_ENABLED` | `1` | Microfone ligado ao abrir |

@@ -38,6 +38,39 @@ def test_start_script_reinstalls_when_requirements_change():
     assert "copy /y core\\requirements.txt venv\\requirements.installed" in script
 
 
+# ── Modelos ──────────────────────────────────────────────────────────────────
+def test_fallback_models_come_from_the_env(monkeypatch):
+    from core.config import JarvisConfig
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", " modelo-a, modelo-b ,,")
+    assert JarvisConfig().gemini_fallback_models == ["modelo-a", "modelo-b"]
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS")
+    assert JarvisConfig().gemini_fallback_models  # sem variável, há uma lista padrão
+
+
+def test_brain_tries_the_configured_models_in_order(monkeypatch, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from google.genai import errors
+    from core.brain.live_client import GeminiBrain
+
+    monkeypatch.setattr(config, "gemini_model", "principal")
+    monkeypatch.setattr(config, "gemini_fallback_models", ["reserva-1", "reserva-2"])
+    brain = GeminiBrain.__new__(GeminiBrain)
+    brain._cooldown = {}
+    tried = []
+
+    def generate(model, contents, config):
+        tried.append(model)
+        if model != "reserva-2":
+            raise errors.APIError(503, {"error": {"code": 503, "message": "x", "status": "X"}})
+        return SimpleNamespace(text="ok")
+    brain.client = MagicMock()
+    brain.client.models.generate_content.side_effect = generate
+    assert asyncio.run(brain._generate([], None)).text == "ok"
+    assert tried == ["principal", "reserva-1", "reserva-2"]
+
+
 # ── Logs ─────────────────────────────────────────────────────────────────────
 def test_logs_never_contain_the_api_key(monkeypatch):
     from core.log_safety import RedactSecrets

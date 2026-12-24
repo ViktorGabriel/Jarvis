@@ -23,13 +23,6 @@ from core.system.workspace_orchestrator import WorkspaceOrchestrator
 
 logger = logging.getLogger("GeminiBrain")
 
-# Contingência para picos de demanda, do mais rápido ao mais lento
-FALLBACK_MODELS = [
-    "gemini-3.5-flash-lite",
-    "gemini-flash-lite-latest",
-    "gemini-3.5-flash",
-    "gemini-flash-latest",
-]
 MAX_TOOL_STEPS = 8
 HISTORY_TURNS = 10
 MODEL_COOLDOWN_S = 60.0
@@ -104,7 +97,7 @@ class GeminiBrain:
     # ── Modelo ───────────────────────────────────────────────────────────────
     async def _generate(self, contents: list, gen_config: types.GenerateContentConfig) -> Any:
         """Chama o Gemini, trocando de modelo quando um está fora do ar."""
-        models = list(dict.fromkeys([config.gemini_model, *FALLBACK_MODELS]))
+        models = list(dict.fromkeys([config.gemini_model, *config.gemini_fallback_models]))
         now = time.time()
         available = [m for m in models if self._cooldown.get(m, 0.0) <= now] or models
         reason = "nenhum modelo respondeu"

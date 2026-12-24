@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import List
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
@@ -13,6 +14,10 @@ def _env(name: str, default: str = "") -> str:
     return (os.getenv(name) or "").strip() or default
 
 
+def _env_list(name: str, default: str) -> List[str]:
+    return [item.strip() for item in _env(name, default).split(",") if item.strip()]
+
+
 def _env_bool(name: str, default: bool) -> bool:
     return _env(name, "1" if default else "0").lower() in ("1", "true", "yes", "sim", "on")
 
@@ -21,6 +26,11 @@ class JarvisConfig(BaseModel):
     # API e rede
     gemini_api_key: str = Field(default_factory=lambda: _env("GEMINI_API_KEY"))
     gemini_model: str = Field(default_factory=lambda: _env("GEMINI_MODEL", "gemini-3.5-flash-lite"))
+    # Contingência para picos de demanda, do mais rápido ao mais lento
+    gemini_fallback_models: List[str] = Field(default_factory=lambda: _env_list(
+        "GEMINI_FALLBACK_MODELS",
+        "gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3.5-flash,gemini-flash-latest",
+    ))
     gemini_timeout_s: int = Field(default_factory=lambda: int(_env("GEMINI_TIMEOUT", "25")))
     ws_host: str = Field(default_factory=lambda: _env("WS_HOST", "127.0.0.1"))
     ws_port: int = Field(default_factory=lambda: int(_env("WS_PORT", "8765")))
