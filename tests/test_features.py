@@ -1521,6 +1521,96 @@ def test_real_vosk_filter_with_windows_voice(tmp_path):
     assert wake.might_contain(wavs["com"]) and not wake.might_contain(wavs["sem"])
 
 
+# ── Voz Piper ────────────────────────────────────────────────────────────────
+def test_speech_engine_is_chosen_by_what_is_installed(tmp_path, monkeypatch):
+    import importlib.util
+    from core.brain import speech
+    model = tmp_path / "voz.onnx"
+    assert speech.resolve_engine("auto", model) == "sapi"            # sem modelo: a voz do Windows
+    model.write_bytes(b"onnx")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "piper_tts" else None)
+    assert speech.resolve_engine("auto", model) == "piper"
+    assert speech.resolve_engine("SAPI", model) == "sapi"            # escolha explícita vence
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    assert speech.resolve_engine("piper", model) == "sapi"           # pediu Piper sem o pacote: não fica mudo
+
+
+def test_piper_speaker_can_be_cut_and_reports_start_and_end():
+    import threading
+    import time
+    from core.brain.speech import Speaker
+    spoken, events, release = [], [], threading.Event()
+
+    class FakePiper:
+        def speak(self, text, cancel):
+            spoken.append(text)
+            while not cancel.is_set() and not release.is_set() and text == "primeira":
+                time.sleep(0.005)
+
+    speaker = Speaker(engine="piper")
+    speaker._piper_factory = FakePiper
+    speaker.on_start, speaker.on_end = (lambda: events.append("start")), (lambda: events.append("end"))
+    first = speaker.speak("primeira")
+    while not spoken:
+        time.sleep(0.005)
+    speaker.stop()
+    second = speaker.speak("segunda")
+    assert first.wait(2) and second.wait(2)
+    assert spoken == ["primeira", "segunda"] and events == ["start", "end", "start", "end"]
+
+
+def test_piper_that_fails_to_load_falls_back_to_windows_voice():
+    from core.brain.speech import Speaker
+    spoken = []
+
+    class FakeVoice:
+        def Speak(self, text, flags):
+            if text:
+                spoken.append(text)
+
+        def WaitUntilDone(self, ms):
+            return True
+
+    def broken():
+        raise RuntimeError("onnxruntime ausente")
+    speaker = Speaker(engine="piper")
+    speaker._piper_factory = broken
+    speaker._create_voice = FakeVoice
+    assert speaker.speak("olá, senhor").wait(2)
+    assert spoken == ["olá, senhor"] and speaker.engine == "sapi"
+
+
+PIPER_MODEL = __import__("pathlib").Path(__file__).resolve().parent.parent / "models" / "piper" / "pt_BR-faber-medium.onnx"
+
+
+@pytest.mark.skipif(not PIPER_MODEL.is_file(), reason="precisa do modelo Piper baixado")
+def test_real_piper_voice_plays_and_stops(monkeypatch):
+    import threading
+    import sounddevice as sd
+    from core.brain.speech import PiperEngine
+    written = []
+
+    class FakeStream:
+        def __init__(self, samplerate, channels, dtype):
+            self.samplerate = samplerate
+        def start(self): pass
+        def write(self, block):
+            written.append(len(block))
+        def stop(self): pass
+        def abort(self): pass
+        def close(self): pass
+    monkeypatch.setattr(sd, "OutputStream", FakeStream)
+    engine = PiperEngine(PIPER_MODEL)
+    engine.speak("Bom dia, senhor.", threading.Event())
+    full = sum(written)
+    assert full > 22050 * 0.5                                     # ao menos meio segundo de áudio
+    written.clear()
+    cancel = threading.Event()
+    cancel.set()
+    engine.speak("Bom dia, senhor.", cancel)
+    assert sum(written) == 0
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

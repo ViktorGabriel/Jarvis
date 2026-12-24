@@ -11,3 +11,4 @@ pycaw==20251023
 comtypes==1.4.16
 pyperclip==1.11.0
 vosk==0.3.45
+piper-tts==1.9.2

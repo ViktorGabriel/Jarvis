@@ -80,6 +80,7 @@ O clima vem do [Open-Meteo](https://open-meteo.com/). A pesquisa usa os feeds do
 | `SPEECH_ENABLED` | `1` | Respostas em voz alta ao abrir |
 | `SPEECH_VOICE` | `Daniel` | Parte do nome de uma voz instalada no Windows |
 | `WAKE_WORD` | `jarvis` | Palavra de ativação; `off` atende a qualquer frase |
+| `SPEECH_ENGINE` | `auto` | `piper` usa a voz neural offline pt_BR faber (modelo e `.onnx.json` em `models/piper/`, [download](https://huggingface.co/rhasspy/piper-voices/tree/main/pt/pt_BR/faber/medium), 60 MB); `sapi` usa a voz do Windows; `auto` escolhe o Piper quando o modelo existe |
 | `LOCAL_WAKE_WORD` | `on` | Pré-filtro offline com Vosk: frases claramente sem a palavra de ativação não vão ao Gemini. Precisa do modelo em `models/vosk-model-small-pt-0.3` ([download](https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip), 31 MB) |
 | `SPEECH_THRESHOLD` | automático | Volume (0-100) que conta como fala; vazio calibra pelo ruído da sala |
 | `HOME_CITY` | | Cidade do clima quando a pergunta não diz qual, como `Contagem, MG` |

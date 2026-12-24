@@ -47,6 +47,9 @@ class JarvisConfig(BaseModel):
     # "off" desliga a exigência da palavra de ativação
     wake_word: str = Field(default_factory=lambda: _env("WAKE_WORD", "jarvis").lower())
     # Pré-filtro offline da palavra de ativação; sem o modelo baixado, tudo segue para o Gemini
+    # Voz: auto usa o Piper quando o modelo está baixado; sapi é a voz do Windows (SPEECH_VOICE)
+    speech_engine: str = Field(default_factory=lambda: _env("SPEECH_ENGINE", "auto").lower())
+    piper_model_path: Path = Field(default_factory=lambda: Path(_env("PIPER_MODEL_PATH", str(BASE_DIR / "models" / "piper" / "pt_BR-faber-medium.onnx"))))
     local_wake_word: bool = Field(default_factory=lambda: _env_bool("LOCAL_WAKE_WORD", True))
     vosk_model_path: Path = Field(default_factory=lambda: Path(_env("VOSK_MODEL_PATH", str(BASE_DIR / "models" / "vosk-model-small-pt-0.3"))))
     sample_rate: int = Field(default=16000)

@@ -9,7 +9,7 @@ from typing import Callable, Deque, List, Optional
 import numpy as np
 import sounddevice as sd
 
-from core.brain.speech import Speaker
+from core.brain.speech import Speaker, resolve_engine
 from core.config import config
 
 logger = logging.getLogger("VoiceIO")
@@ -60,7 +60,11 @@ class VoiceIO:
         self.is_recording = False
         self.is_playing = False
         self.noise = NoiseFloor()
-        self.speaker = Speaker(voice_name)
+        self.speaker = Speaker(
+            voice_name,
+            engine=resolve_engine(config.speech_engine, config.piper_model_path),
+            piper_model=config.piper_model_path,
+        )
         self.speaker.on_start = self._on_speech_start
         self.speaker.on_end = self._on_speech_end
 
