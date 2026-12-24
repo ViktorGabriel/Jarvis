@@ -763,21 +763,28 @@ END:VCALENDAR\r
 """
 
 
+_LUNCH_LOCAL = datetime(2026, 12, 24, 15, 0, tzinfo=__import__("datetime").timezone.utc).astimezone().strftime("%H:%M")
+
+
 def test_calendar_feed_is_parsed_with_recurrences_and_exceptions():
     from datetime import date
     from core.system import agenda
     events = agenda.parse_ics(_ICS)
     day = lambda d: [(e.start.strftime("%H:%M") if not e.all_day else "dia todo", e.title)
                      for e in agenda.events_on(events, d)]
-    lunch = datetime(2026, 12, 24, 15, 0, tzinfo=__import__("datetime").timezone.utc).astimezone().strftime("%H:%M")
     christmas_eve = day(date(2026, 12, 24))
-    assert christmas_eve[0] == ("09:00", "Daily com o time de engenharia e produto para alinhar as entregas da semana")
-    assert (lunch, "Almoço") in christmas_eve and christmas_eve[-1] == ("14:00", "Dentista, revisão")
+    # O almoço está em UTC: vira a hora local de quem roda o teste (12:00 em Brasília, 15:00 no CI)
+    assert christmas_eve == sorted([
+        ("09:00", "Daily com o time de engenharia e produto para alinhar as entregas da semana"),
+        ("14:00", "Dentista, revisão"),
+        (_LUNCH_LOCAL, "Almoço"),
+    ])
     assert day(date(2026, 12, 25)) == [("dia todo", "Natal")]
     assert day(date(2026, 12, 29)) == []               # exceção da recorrência
     assert day(date(2026, 12, 31))[0][1].startswith("Daily")
     assert day(date(2026, 11, 4)) == []                # COUNT=3 acabou
-    assert agenda.events_on(events, date(2026, 12, 24))[-1].location == "Rua A, 10"
+    dentist = [e for e in agenda.events_on(events, date(2026, 12, 24)) if e.title.startswith("Dentista")]
+    assert dentist[0].location == "Rua A, 10"
 
 
 @pytest.fixture
@@ -799,7 +806,7 @@ def test_agenda_is_spoken_day_by_day(calendar_feed):
     tools = _tools()
     reply = tools.get_agenda()
     assert reply.startswith("Hoje o senhor tem 3 compromissos: 09:00, Daily com o time")
-    assert "14:00, Dentista, revisão (Rua A, 10)." in reply
+    assert "14:00, Dentista, revisão (Rua A, 10)" in reply and f"{_LUNCH_LOCAL}, Almoço" in reply
     assert tools.get_agenda(days_ahead=1) == "Amanhã o senhor tem 1 compromisso: o dia todo, Natal."
     assert tools.get_agenda(days_ahead=5) == "Em 29/12 a agenda está livre, senhor."
 
