@@ -8,6 +8,7 @@ MASK = "[oculto]"
 _PATTERNS = [
     re.compile(r"AIza[0-9A-Za-z_\-]{35}"),           # formato das chaves do Google
     re.compile(r"(?<=[?&]key=)[^&\s'\"]+"),           # ?key=... em URLs
+    re.compile(r"(?<=/private-)[0-9a-fA-F]+"),      # endereço secreto do Google Agenda
 ]
 _FORMATTER = logging.Formatter()
 

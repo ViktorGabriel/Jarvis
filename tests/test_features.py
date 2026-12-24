@@ -718,6 +718,130 @@ def test_metrics_carry_the_quota_status(tmp_path):
     assert sent[-1]["quota"] == {"retry_at": 4102444800000, "daily": True}
 
 
+# ── Agenda ───────────────────────────────────────────────────────────────────
+_ICS = """BEGIN:VCALENDAR\r
+VERSION:2.0\r
+BEGIN:VEVENT\r
+UID:1\r
+DTSTART;TZID=America/Sao_Paulo:20261224T140000\r
+DTEND;TZID=America/Sao_Paulo:20261224T150000\r
+SUMMARY:Dentista\\, revisão\r
+LOCATION:Rua A\\, 10\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:2\r
+DTSTART;VALUE=DATE:20261225\r
+DTEND;VALUE=DATE:20261226\r
+SUMMARY:Natal\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:3\r
+DTSTART;TZID=America/Sao_Paulo:20261201T090000\r
+DTEND;TZID=America/Sao_Paulo:20261201T093000\r
+RRULE:FREQ=WEEKLY;BYDAY=TU,TH\r
+EXDATE;TZID=America/Sao_Paulo:20261229T090000\r
+SUMMARY:Daily com o time de engenharia e produto para alinhar as entregas da sem\r
+ ana\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:4\r
+DTSTART:20261224T150000Z\r
+SUMMARY:Almoço\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:5\r
+DTSTART;TZID=America/Sao_Paulo:20261101T080000\r
+RRULE:FREQ=DAILY;COUNT=3\r
+SUMMARY:Antigo\r
+END:VEVENT\r
+END:VCALENDAR\r
+"""
+
+
+def test_calendar_feed_is_parsed_with_recurrences_and_exceptions():
+    from datetime import date
+    from core.system import agenda
+    events = agenda.parse_ics(_ICS)
+    day = lambda d: [(e.start.strftime("%H:%M") if not e.all_day else "dia todo", e.title)
+                     for e in agenda.events_on(events, d)]
+    lunch = datetime(2026, 12, 24, 15, 0, tzinfo=__import__("datetime").timezone.utc).astimezone().strftime("%H:%M")
+    christmas_eve = day(date(2026, 12, 24))
+    assert christmas_eve[0] == ("09:00", "Daily com o time de engenharia e produto para alinhar as entregas da semana")
+    assert (lunch, "Almoço") in christmas_eve and christmas_eve[-1] == ("14:00", "Dentista, revisão")
+    assert day(date(2026, 12, 25)) == [("dia todo", "Natal")]
+    assert day(date(2026, 12, 29)) == []               # exceção da recorrência
+    assert day(date(2026, 12, 31))[0][1].startswith("Daily")
+    assert day(date(2026, 11, 4)) == []                # COUNT=3 acabou
+    assert agenda.events_on(events, date(2026, 12, 24))[-1].location == "Rua A, 10"
+
+
+@pytest.fixture
+def opened(isolated_machine):
+    """Função que devolve os endereços que o Jarvis mandou abrir, na ordem."""
+    return lambda: [target for kind, target in isolated_machine if kind == "open"]
+
+
+@pytest.fixture
+def calendar_feed(monkeypatch):
+    from core.config import config
+    from core.system import agenda
+    monkeypatch.setattr(config, "calendar_ics_url", "https://calendar.google.com/calendar/ical/x/private-abc/basic.ics")
+    monkeypatch.setattr(agenda, "_get", lambda url: _ICS)
+    monkeypatch.setattr(agenda, "today", lambda: __import__("datetime").date(2026, 12, 24))
+
+
+def test_agenda_is_spoken_day_by_day(calendar_feed):
+    tools = _tools()
+    reply = tools.get_agenda()
+    assert reply.startswith("Hoje o senhor tem 3 compromissos: 09:00, Daily com o time")
+    assert "14:00, Dentista, revisão (Rua A, 10)." in reply
+    assert tools.get_agenda(days_ahead=1) == "Amanhã o senhor tem 1 compromisso: o dia todo, Natal."
+    assert tools.get_agenda(days_ahead=5) == "Em 29/12 a agenda está livre, senhor."
+
+
+def test_secret_calendar_address_never_reaches_the_log():
+    from core.log_safety import redact
+    line = redact("GET https://calendar.google.com/calendar/ical/eu%40gmail.com/private-0123abcdef/basic.ics 404")
+    assert "0123abcdef" not in line and "private-[oculto]" in line
+
+
+def test_agenda_without_a_feed_explains_how_to_connect(monkeypatch):
+    from core.config import config
+    monkeypatch.setattr(config, "calendar_ics_url", "")
+    assert "GOOGLE_CALENDAR_ICS_URL" in _tools().get_agenda()
+
+
+def test_agenda_feed_failure_is_reported(calendar_feed, monkeypatch):
+    import httpx
+    from core.system import agenda
+    monkeypatch.setattr(agenda, "_get", lambda url: (_ for _ in ()).throw(httpx.ConnectError("sem rede")))
+    assert "Não consegui ler a sua agenda" in _tools().get_agenda()
+
+
+def test_new_event_opens_a_prefilled_google_calendar_page(opened):
+    from urllib.parse import parse_qs, urlparse
+    reply = _tools().create_calendar_event("Reunião com a Ana", "2026-12-28T15:30", duration_minutes=45, details="Pauta: orçamento")
+    assert reply == "Abri o Google Agenda com 'Reunião com a Ana' em 28/12 às 15:30 preenchido. É só salvar, senhor."
+    url = urlparse(opened()[-1])
+    query = parse_qs(url.query)
+    assert url.netloc == "calendar.google.com" and query["action"] == ["TEMPLATE"]
+    assert query["text"] == ["Reunião com a Ana"] and query["details"] == ["Pauta: orçamento"]
+    assert query["dates"] == ["20261228T153000/20261228T161500"]
+    assert "Não entendi a data" in _tools().create_calendar_event("x", "semana que vem")
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("qual a minha agenda hoje?", ("get_agenda", {"days_ahead": 0})),
+    ("o que eu tenho pra hoje", ("get_agenda", {"days_ahead": 0})),
+    ("tenho algum compromisso amanhã?", ("get_agenda", {"days_ahead": 1})),
+    ("minha agenda de amanhã", ("get_agenda", {"days_ahead": 1})),
+    ("agenda de depois de amanhã", ("get_agenda", {"days_ahead": 2})),
+])
+def test_agenda_shortcuts(text, expected):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == expected
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

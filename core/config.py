@@ -53,6 +53,8 @@ class JarvisConfig(BaseModel):
 
     # Cidade usada quando a pergunta sobre o clima não diz qual
     home_city: str = Field(default_factory=lambda: _env("HOME_CITY"))
+    # Endereço secreto iCal do Google Agenda: só leitura
+    calendar_ics_url: str = Field(default_factory=lambda: _env("GOOGLE_CALENDAR_ICS_URL"))
 
 
 config = JarvisConfig()

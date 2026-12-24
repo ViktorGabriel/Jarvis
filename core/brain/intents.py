@@ -198,6 +198,24 @@ _NOT_CITIES = {
 }
 
 
+_AGENDA_DAY = r"(hoje|amanha|depois de amanha)"
+_AGENDA_RULES = [
+    re.compile(rf"^(?:qual (?:e )?)?(?:a )?(?:minha )?agenda (?:de |pra |para )?{_AGENDA_DAY}$"),
+    re.compile(rf"^(?:o que )?(?:eu )?tenho (?:pra |para )?{_AGENDA_DAY}$"),
+    re.compile(rf"^(?:eu )?tenho (?:algum |alguma )?(?:compromisso|reuniao|evento)s? (?:pra |para )?{_AGENDA_DAY}$"),
+    re.compile(rf"^(?:quais (?:sao )?)?(?:os )?meus compromissos (?:de |pra |para )?{_AGENDA_DAY}$"),
+]
+_AGENDA_DAYS = {"hoje": 0, "amanha": 1, "depois de amanha": 2}
+
+
+def _agenda(command: str) -> Optional[Action]:
+    for rule in _AGENDA_RULES:
+        match = rule.match(command)
+        if match:
+            return "get_agenda", {"days_ahead": _AGENDA_DAYS[match[1]]}
+    return None
+
+
 def _weather(command: str) -> Optional[Action]:
     match = _WEATHER.match(command)
     if not match:
@@ -364,7 +382,7 @@ def match_intent(text: str) -> Optional[Action]:
         found = action(match) if match else None
         if found:
             return found
-    return (_reminder(command) or _memory(text) or _weather(command) or _quote(command)
+    return (_reminder(command) or _memory(text) or _agenda(command) or _weather(command) or _quote(command)
             or _music(command) or _website(text))
 
 

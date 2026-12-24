@@ -14,7 +14,7 @@ from urllib.parse import quote
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
 from core.obsidian.memory import LongTermMemory
-from core.system import file_finder, installed_apps, power, quotes, reminders, weather
+from core.system import agenda, file_finder, installed_apps, power, quotes, reminders, weather
 from core.system.reminders import ReminderStore
 from core.system import web_search as web
 from core.system.app_launcher import AppLauncher
@@ -31,6 +31,8 @@ TOOL_LABELS = {
     "get_weather": "Consultando o clima",
     "web_search": "Pesquisando na web",
     "get_exchange_rate": "Consultando a cotação",
+    "get_agenda": "Lendo a agenda",
+    "create_calendar_event": "Preparando o evento",
     "play_music": "Procurando no Spotify",
     "media_control": "Controlando a música",
     "volume": "Ajustando o volume",
@@ -173,6 +175,33 @@ class ToolSet:
         if not city:
             return "De qual cidade, senhor?"
         return weather.report(city, int(days_ahead))
+
+    def get_agenda(self, days_ahead: int = 0) -> str:
+        """Compromissos do Google Agenda do usuário em um dia.
+
+        Args:
+            days_ahead: 0 para hoje, 1 para amanhã, e assim por diante.
+        """
+        return agenda.describe_day(config.calendar_ics_url, int(days_ahead))
+
+    def create_calendar_event(self, title: str, start: str, duration_minutes: int = 60, details: str = "") -> str:
+        """Abre o Google Agenda com um evento novo preenchido; o usuário confere e salva.
+
+        Args:
+            title: Título do evento.
+            start: Início em ISO, como '2026-12-28T15:30', ou só a data '2026-12-28' para o dia todo. Calcule a data a partir de "Agora".
+            duration_minutes: Duração em minutos.
+            details: Descrição opcional.
+        """
+        url = agenda.new_event_url(title, start, duration_minutes, details)
+        if not url:
+            return f"Não entendi a data '{start}', senhor. Diga o dia e a hora."
+        result = AppLauncher.launch_browser(url)
+        if not result["success"]:
+            return f"Não consegui abrir o Google Agenda: {result['error']}."
+        moment = datetime.fromisoformat(start.strip().replace(" ", "T"))
+        when = f"em {moment:%d/%m}" + ("" if len(start.strip()) == 10 else f" às {moment:%H:%M}")
+        return f"Abri o Google Agenda com '{title.strip()}' {when} preenchido. É só salvar, senhor."
 
     def get_exchange_rate(self, currency: str, amount: float = 1) -> str:
         """Cotação atual de uma moeda em reais e, se pedido, a conversão de um valor. Mais rápido que web_search para moedas.

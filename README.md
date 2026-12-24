@@ -81,6 +81,7 @@ O clima vem do [Open-Meteo](https://open-meteo.com/). A pesquisa usa os feeds do
 | `SPEECH_VOICE` | `Daniel` | Parte do nome de uma voz instalada no Windows |
 | `WAKE_WORD` | `jarvis` | Palavra de ativação; `off` atende a qualquer frase |
 | `HOME_CITY` | | Cidade do clima quando a pergunta não diz qual, como `Contagem, MG` |
+| `GOOGLE_CALENDAR_ICS_URL` | | Endereço secreto iCal do Google Agenda, para "o que eu tenho hoje?" (só leitura) |
 | `WS_HOST`, `WS_PORT` | `127.0.0.1`, `8765` | Endereço do núcleo |
 
 **Privacidade e cota:** com o microfone ligado, cada frase captada é enviada ao Gemini para transcrição, inclusive as que não eram para o Jarvis. É a transcrição que revela se a palavra de ativação foi dita. Isso também consome a cota gratuita. Se preferir, use `MIC_ENABLED=0` e ligue o microfone pelo botão quando precisar.
