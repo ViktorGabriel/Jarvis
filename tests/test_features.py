@@ -1158,6 +1158,106 @@ def test_everyday_commands_run_without_approval(command):
     assert GovernancePolicy.evaluate_command(command)[0] == RiskLevel.SAFE
 
 
+# ── Busca semântica nas notas ────────────────────────────────────────────────
+_CONCEPTS = [{"carro", "automovel", "veiculo", "oficina"}, {"bolo", "receita", "forno", "sobremesa"},
+             {"python", "codigo", "bug", "programacao"}]
+
+
+def _fake_embed(calls):
+    """Embedding de brinquedo: uma dimensão por conceito, sinônimos caem na mesma."""
+    import unicodedata
+
+    def embed(texts, task):
+        calls.append((len(texts), task))
+        vectors = []
+        for text in texts:
+            plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+            words = set(__import__("re").findall(r"\w+", plain))
+            vectors.append([float(len(words & concept)) + 0.01 for concept in _CONCEPTS])
+        return vectors
+    return embed
+
+
+@pytest.fixture
+def notes_vault(tmp_path):
+    from core.obsidian.vault_manager import ObsidianVaultManager
+    vault = ObsidianVaultManager(tmp_path / "vault")
+    vault.write_note("Human/Projects/Revisão.md", "Levar o carro na oficina para trocar o óleo.")
+    vault.write_note("Human/Projects/Sobremesa.md", "Receita de bolo de cenoura: forno a 180 graus.")
+    vault.write_note("Human/Projects/Jarvis.md", "Corrigir o bug no código Python do núcleo.")
+    return vault
+
+
+def test_notes_are_found_by_meaning(notes_vault, tmp_path):
+    from core.obsidian.semantic import SemanticIndex
+    index = SemanticIndex(notes_vault, _fake_embed([]), tmp_path / "data" / "emb.json")
+    found = index.search("manutenção do automóvel", limit=2)
+    assert found[0][0] == "Human/Projects/Revisão.md"         # nenhuma palavra em comum com a nota
+    assert all(path != "Human/Projects/Sobremesa.md" for path, _ in found)
+
+
+def test_embeddings_are_cached_on_disk_and_refreshed_only_when_notes_change(notes_vault, tmp_path):
+    import os
+    import time
+    from core.obsidian.semantic import SemanticIndex
+    calls, path = [], tmp_path / "data" / "emb.json"
+    SemanticIndex(notes_vault, _fake_embed(calls), path).search("bolo")
+    assert calls == [(3, "RETRIEVAL_DOCUMENT"), (1, "RETRIEVAL_QUERY")]
+
+    calls.clear()
+    reopened = SemanticIndex(notes_vault, _fake_embed(calls), path)
+    reopened.search("bolo")
+    assert calls == [(1, "RETRIEVAL_QUERY")]                   # nada a reindexar
+
+    note = notes_vault.vault_path / "Human/Projects/Sobremesa.md"
+    note.write_text("Receita de torta de limão.", encoding="utf-8")
+    os.utime(note, (time.time() + 5, time.time() + 5))
+    (notes_vault.vault_path / "Human/Projects/Jarvis.md").unlink()
+    calls.clear()
+    reopened.search("bolo")
+    assert calls == [(1, "RETRIEVAL_DOCUMENT"), (1, "RETRIEVAL_QUERY")]
+    assert set(reopened.vectors) == {"Human/Projects/Revisão.md", "Human/Projects/Sobremesa.md"}
+
+
+def test_index_survives_a_corrupt_cache_and_limits_work_per_search(notes_vault, tmp_path):
+    from core.obsidian.semantic import SemanticIndex
+    path = tmp_path / "emb.json"
+    path.write_text("{quebrado", encoding="utf-8")
+    calls = []
+    index = SemanticIndex(notes_vault, _fake_embed(calls), path, max_new=2)
+    index.search("carro")
+    assert calls[0] == (2, "RETRIEVAL_DOCUMENT") and len(index.vectors) == 2   # o resto fica para a próxima
+
+
+def test_search_notes_mixes_meaning_and_keywords_and_falls_back(notes_vault, tmp_path):
+    from core.obsidian.rag import VaultRAG
+    from core.obsidian.semantic import SemanticIndex
+    tools = _tools()
+    tools.rag = VaultRAG(notes_vault)
+    tools.semantic = SemanticIndex(notes_vault, _fake_embed([]), tmp_path / "emb.json")
+    reply = tools.search_notes("automóvel")
+    assert reply.startswith("- Human/Projects/Revisão.md: Levar o carro na oficina")
+
+    def broken(texts, task):
+        raise RuntimeError("cota esgotada")
+    tools.semantic = SemanticIndex(notes_vault, broken, tmp_path / "emb2.json")
+    assert tools.search_notes("automóvel") == "Nenhuma nota encontrada."
+    assert tools.search_notes("bolo").startswith("- Human/Projects/Sobremesa.md")   # palavras-chave seguem
+
+
+def test_brain_embeds_with_the_configured_model(tmp_path):
+    from types import SimpleNamespace
+    brain = _brain(tmp_path, [])
+    brain.client.models.embed_content.return_value = SimpleNamespace(
+        embeddings=[SimpleNamespace(values=[0.1, 0.2]), SimpleNamespace(values=[0.3, 0.4])])
+    assert brain._embed(["a", "b"], "RETRIEVAL_DOCUMENT") == [[0.1, 0.2], [0.3, 0.4]]
+    kwargs = brain.client.models.embed_content.call_args.kwargs
+    assert kwargs["model"] == "gemini-embedding-001" and kwargs["config"].task_type == "RETRIEVAL_DOCUMENT"
+    brain.client = None
+    with pytest.raises(RuntimeError):
+        brain._embed(["a"], "RETRIEVAL_QUERY")
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

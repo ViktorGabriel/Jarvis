@@ -133,6 +133,7 @@ class ToolSet:
         self.reminders = ReminderStore(config.data_dir / "reminders.json")
         self.memory = LongTermMemory(vault)
         self.dictation = Dictation(vault)
+        self.semantic = None  # ligado pelo cérebro, que tem o cliente do Gemini
         # O cérebro liga aqui a visão do Gemini: (png, pergunta) -> descrição
         self.vision = None
 
@@ -544,15 +545,25 @@ class ToolSet:
         return self.vault.capture_to_inbox(content=content, entry_type=type, tags=tags)["reply"]
 
     def search_notes(self, query: str) -> str:
-        """Busca notas no Obsidian por palavras-chave.
+        """Busca notas no Obsidian pelo sentido e por palavras-chave.
 
         Args:
-            query: Termos da busca.
+            query: O assunto procurado, em palavras ou numa frase.
         """
-        results = self.rag.search_context(query, limit=6)
-        if not results:
-            return "Nenhuma nota encontrada."
-        return "\n".join(f"- {r['path']}: {r['snippet'][:250]}" for r in results)
+        lines, seen = [], set()
+        semantic = getattr(self, "semantic", None)
+        if semantic:
+            try:
+                for path, _ in semantic.search(query, limit=6):
+                    content = re.sub(r"\A---\n.*?\n---\n", "", self.rag.vault.read_note(path) or "", flags=re.DOTALL)
+                    lines.append(f"- {path}: {' '.join(content.split())[:250]}")
+                    seen.add(path)
+            except Exception as e:  # sem cota ou sem rede: a busca por palavras continua valendo
+                logger.warning(f"Busca semântica indisponível: {type(e).__name__}: {str(e)[:120]}")
+        for result in self.rag.search_context(query, limit=6):
+            if result["path"] not in seen:
+                lines.append(f"- {result['path']}: {result['snippet'][:250]}")
+        return "\n".join(lines[:6]) or "Nenhuma nota encontrada."
 
     def remember_fact(self, fact: str) -> str:
         """Guarda para sempre um fato sobre o usuário ou uma preferência dele. Use quando ele pedir para lembrar de algo.

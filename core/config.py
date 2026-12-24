@@ -55,6 +55,7 @@ class JarvisConfig(BaseModel):
     home_city: str = Field(default_factory=lambda: _env("HOME_CITY"))
     # Endereço secreto iCal do Google Agenda: só leitura
     calendar_ics_url: str = Field(default_factory=lambda: _env("GOOGLE_CALENDAR_ICS_URL"))
+    gemini_embedding_model: str = Field(default_factory=lambda: _env("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001"))
 
 
 config = JarvisConfig()

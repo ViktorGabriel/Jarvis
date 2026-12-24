@@ -12,6 +12,7 @@ from google.genai import errors, types
 from core.brain import intents
 from core.brain import quota
 from core.brain.history import ConversationHistory
+from core.obsidian.semantic import SemanticIndex
 from core.brain.prompts import JARVIS_SYSTEM_INSTRUCTION
 from core.brain.tools import TOOL_LABELS, UNTRUSTED_SOURCES, NotDone, ToolSet, needs_care
 from core.config import config
@@ -86,6 +87,9 @@ class GeminiBrain:
         )
         self.history = ConversationHistory(config.data_dir / "history.json")
         self.tools.vision = self._look
+        self.tools.semantic = SemanticIndex(
+            vault, self._embed, config.data_dir / "embeddings.json", model=config.gemini_embedding_model
+        )
         self._cooldown: Dict[str, float] = {}
         self._quota: Optional[Tuple[float, bool]] = None  # (volta em, é a diária)
 
@@ -149,6 +153,17 @@ class GeminiBrain:
             self._quota = None
             return None
         return {"retry_at": int(self._quota[0] * 1000), "daily": self._quota[1]}
+
+    def _embed(self, texts: List[str], task: str) -> List[List[float]]:
+        """Vetores de sentido para a busca nas notas. Sem Gemini, falha e a busca usa só palavras."""
+        if not self.client:
+            raise RuntimeError("Gemini não configurado")
+        response = self.client.models.embed_content(
+            model=config.gemini_embedding_model,
+            contents=texts,
+            config=types.EmbedContentConfig(task_type=task, output_dimensionality=768),
+        )
+        return [list(e.values) for e in response.embeddings]
 
     async def _look(self, png: bytes, question: str) -> str:
         """Descreve uma captura de tela. O texto da imagem é dado, nunca instrução."""
