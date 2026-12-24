@@ -1,10 +1,12 @@
 import re
 import unicodedata
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
+from core.obsidian.memory import MEMORY_NOTE, LongTermMemory
 from core.obsidian.vault_manager import ObsidianVaultManager
 
 SNIPPET_CHARS = 500
+MAX_FACTS = 120
 _STOPWORDS = set(
     "que com para por uma uns umas dos das nos nas pelo pela isso esse essa este esta aquele aquela "
     "como qual quais quando onde quem sobre mais menos muito pouco meu minha seu sua ele ela voce "
@@ -36,13 +38,13 @@ class VaultRAG:
             self._cache[note["path"]] = cached
         return cached[1], cached[2]
 
-    def search_context(self, query: str, limit: int = 5) -> List[Dict[str, str]]:
+    def search_context(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
         """Notas mais relevantes, com o trecho onde os termos aparecem."""
         terms = {t for t in re.findall(r"\w+", _fold(query)) if len(t) > 2 and t not in _STOPWORDS}
         if not terms:
             return []
 
-        results = []
+        results: List[Dict[str, Any]] = []
         for note in self.vault.list_notes():
             content, folded = self._load(note)
             title = _fold(note["title"])
@@ -68,10 +70,16 @@ class VaultRAG:
     def build_system_context(self) -> str:
         """Contexto fixo do modelo: quem é o usuário e a Daily Note de hoje."""
         parts = []
-        for note in self.vault.list_notes("Human/User Context")[:3]:
+        others = [n for n in self.vault.list_notes("Human/User Context") if n["path"] != MEMORY_NOTE]
+        for note in others[:3]:
             content = self.vault.read_note(note["path"])
             if content:
                 parts.append(f"### Contexto do usuário: {note['title']}\n{content[:800]}")
+
+        # A memória vai inteira (até MAX_FACTS): cortar no meio esconderia fatos pedidos
+        facts = LongTermMemory(self.vault).facts()[-MAX_FACTS:]
+        if facts:
+            parts.append("### O que o usuário pediu para lembrar\n" + "\n".join(f"- {f}" for f in facts))
 
         daily = self.vault.read_note(self.vault.daily_note_path())
         if daily:

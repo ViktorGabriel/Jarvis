@@ -6,29 +6,86 @@ escreva-as para ele. Todo método devolve um texto com o resultado real da açã
 import asyncio
 import inspect
 import logging
+import re
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import quote
 
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
+from core.obsidian.dictation import Dictation
+from core.obsidian.memory import LongTermMemory
+from core.system import agenda, file_finder, installed_apps, power, quotes, reminders, screen, weather
+from core.system.reminders import ReminderStore
+from core.system import web_search as web
 from core.system.app_launcher import AppLauncher
 from core.system.audio_controller import AudioFeedback
 from core.system.clipboard_manager import ClipboardManager
 
 logger = logging.getLogger("ToolSet")
 
+# Só leem: rodam sempre, mesmo depois de conteúdo externo entrar na conversa
+READ_ONLY_TOOLS = {
+    "get_weather", "web_search", "get_exchange_rate", "get_agenda", "look_at_screen", "morning_briefing",
+    "list_reminders", "find_files", "get_clipboard_content", "search_notes", "read_note", "read_workspace_file",
+    "git_inspect", "docker_inspect_services", "check_service_health", "list_available_sops", "get_system_telemetry",
+}
+# Trazem texto que o usuário não escreveu (páginas, tela, convites da agenda): pode haver instruções
+# plantadas ali. Depois delas, no mesmo pedido, qualquer ação pede confirmação no HUD.
+UNTRUSTED_SOURCES = {"web_search", "look_at_screen", "get_clipboard_content", "get_agenda", "morning_briefing"}
+
+
+def needs_care(tool: str) -> bool:
+    """Ferramenta com efeito no computador ou nos dados. Uma ferramenta nova cai aqui até ser classificada."""
+    return tool not in READ_ONLY_TOOLS
+
+WEEKDAYS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
+MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro",
+          "outubro", "novembro", "dezembro"]
+_PRIORITY = re.compile(r"^\s*-\s*\[ \]\s*🎯\s*\*\*(.+?)\*\*", re.MULTILINE)
+# Respostas de clima e agenda que significam "não deu": ficam fora do resumo
+_UNAVAILABLE = ("Não ", "Ainda não", "Só tenho", "De qual")
+
+
+def now() -> datetime:
+    return reminders.now()
+
+
+def _join(items: List[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " e " + items[-1]
+
 # Ferramentas expostas ao modelo e o texto mostrado no HUD enquanto cada uma roda
 TOOL_LABELS = {
     "activate_workspace": "Preparando o workspace",
     "open_app": "Abrindo aplicativo",
     "open_website": "Abrindo site",
+    "get_weather": "Consultando o clima",
+    "web_search": "Pesquisando na web",
+    "get_exchange_rate": "Consultando a cotação",
+    "get_agenda": "Lendo a agenda",
+    "look_at_screen": "Olhando a tela",
+    "morning_briefing": "Preparando o resumo do dia",
+    "start_dictation": "Começando o ditado",
+    "create_calendar_event": "Preparando o evento",
+    "play_music": "Procurando no Spotify",
     "media_control": "Controlando a música",
     "volume": "Ajustando o volume",
+    "computer_power": "Controlando o computador",
+    "set_brightness": "Ajustando o brilho",
     "deep_work": "Atualizando a sessão de foco",
+    "set_reminder": "Criando lembrete",
+    "list_reminders": "Lendo os lembretes",
+    "cancel_reminder": "Cancelando lembrete",
+    "find_files": "Procurando arquivos",
+    "open_file": "Abrindo arquivo",
     "get_clipboard_content": "Lendo a área de transferência",
     "set_clipboard_content": "Copiando para a área de transferência",
     "capture_to_inbox": "Anotando na Inbox do Obsidian",
     "search_notes": "Buscando nas notas do Obsidian",
     "read_note": "Lendo nota do Obsidian",
+    "remember_fact": "Guardando na memória",
+    "forget_fact": "Apagando da memória",
     "create_project_note": "Criando nota no Obsidian",
     "setup_daily_journal": "Montando a Daily Note",
     "close_daily_journal": "Fechando a Daily Note",
@@ -73,6 +130,12 @@ class ToolSet:
         self.sop_manager = sop_manager
         self.telemetry = telemetry
         self.files = files
+        self.reminders = ReminderStore(config.data_dir / "reminders.json")
+        self.memory = LongTermMemory(vault)
+        self.dictation = Dictation(vault)
+        self.semantic = None  # ligado pelo cérebro, que tem o cliente do Gemini
+        # O cérebro liga aqui a visão do Gemini: (png, pergunta) -> descrição
+        self.vision = None
 
     def functions(self) -> List[Callable]:
         return [getattr(self, name) for name in TOOL_LABELS]
@@ -101,12 +164,12 @@ class ToolSet:
         return (await self.orchestrator.activate_workspace(mode))["reply"]
 
     def open_app(self, name: str) -> str:
-        """Abre um aplicativo do computador.
+        """Abre qualquer programa instalado no computador.
 
         Args:
-            name: 'spotify', 'obsidian', 'vscode', 'browser' ou 'terminal'.
+            name: Nome do programa como o usuário disse, como 'discord', 'calculadora' ou 'steam'. Para estes use o identificador: 'spotify', 'obsidian', 'vscode', 'browser' ou 'terminal'.
         """
-        launchers = {
+        launchers: Dict[str, Callable[[], Dict[str, Any]]] = {
             "spotify": AppLauncher.launch_spotify,
             "obsidian": lambda: AppLauncher.launch_obsidian(str(config.obsidian_vault_path)),
             "vscode": lambda: AppLauncher.launch_vscode(str(self.git.workspace_root)),
@@ -115,7 +178,15 @@ class ToolSet:
         }
         launcher = launchers.get(name.lower().strip())
         if not launcher:
-            return f"Não sei abrir '{name}'. Disponíveis: {', '.join(launchers)}."
+            tool = installed_apps.windows_tool(name)
+            shortcut = None if tool else installed_apps.find_app(name)
+            if tool:
+                target, label = tool
+            elif shortcut:
+                target, label = str(shortcut), shortcut.stem
+            else:
+                return f"Não encontrei o programa '{name}' no menu Iniciar, senhor."
+            launcher = lambda: AppLauncher._open(target, label)  # noqa: E731
         result = launcher()
         app = result.get("app", name)
         if not result.get("success"):
@@ -134,6 +205,138 @@ class ToolSet:
             return "Qual site devo abrir, senhor?"
         result = AppLauncher.launch_browser(address)
         return f"Abrindo {url.strip()}, senhor." if result["success"] else f"Não consegui abrir {url}: {result['error']}."
+
+    def get_weather(self, city: str = "", days_ahead: int = 0) -> str:
+        """Clima atual e previsão do tempo de uma cidade, com temperatura, condição e chance de chuva.
+
+        Args:
+            city: Nome da cidade. Junte o estado ou o país quando houver ambiguidade, como 'Contagem, MG' ou 'Paris, França'. Vazio usa a cidade padrão do usuário.
+            days_ahead: 0 para hoje, 1 para amanhã, até 6.
+        """
+        city = city.strip() or config.home_city
+        if not city:
+            return "De qual cidade, senhor?"
+        return weather.report(city, int(days_ahead))
+
+    def start_dictation(self) -> str:
+        """Começa o modo ditado: tudo o que o usuário disser em seguida vai para uma nota do Obsidian, até ele dizer 'parar ditado'."""
+        path = self.dictation.start()
+        title = path.rsplit("/", 1)[-1][:-3]
+        return f"Pode falar, senhor. Vou anotar tudo em '{title}' até o senhor dizer 'parar ditado'."
+
+    async def morning_briefing(self) -> str:
+        """Resumo do dia: clima, agenda, prioridades da Daily Note, lembretes de hoje e manchetes. Use quando o usuário der bom dia ou pedir o resumo do dia."""
+        moment = now()
+        greeting = "Bom dia" if moment.hour < 12 else "Boa tarde" if moment.hour < 18 else "Boa noite"
+        parts = [f"{greeting}, senhor. Hoje é {WEEKDAYS[moment.weekday()]}, {moment.day} de {MONTHS[moment.month - 1]}."]
+
+        async def optional(func, *args):
+            try:
+                return await asyncio.to_thread(func, *args)
+            except Exception as e:  # cada parte é opcional: uma fonte fora do ar não estraga o resumo
+                logger.warning(f"Resumo do dia sem {getattr(func, '__name__', func)}: {type(e).__name__}")
+                return None
+
+        async def nothing():
+            return None
+
+        city, calendar = config.home_city, config.calendar_ics_url
+        forecast, day, news = await asyncio.gather(
+            optional(weather.report, city) if city else nothing(),
+            optional(agenda.describe_day, calendar, 0) if calendar else nothing(),
+            optional(web.headlines, 3),
+        )
+        parts += [text for text in (forecast, day) if text and not text.startswith(_UNAVAILABLE)]
+
+        note = self.vault.read_note(f"Human/Journal/{moment:%Y-%m-%d}.md") or ""
+        priorities = [p.strip() for p in _PRIORITY.findall(note) if "definir prioridades" not in p.lower()]
+        if priorities:
+            label = "Sua prioridade" if len(priorities) == 1 else "Suas prioridades"
+            parts.append(f"{label}: {_join(priorities)}.")
+        else:
+            parts.append("Ainda não há prioridades na Daily Note de hoje.")
+
+        today = sorted((r for r in self.reminders.pending() if r.due_at.date() == moment.date()), key=lambda r: r.due_at)
+        if today:
+            label = "Lembrete de hoje" if len(today) == 1 else "Lembretes de hoje"
+            parts.append(f"{label}: " + "; ".join(f"às {r.due_at:%H:%M}, {r.text}" for r in today) + ".")
+
+        if news:
+            parts.append("Nas manchetes: " + "; ".join(news) + ".")
+        return " ".join(parts)
+
+    async def look_at_screen(self, question: str = "") -> str:
+        """Captura a tela do usuário e descreve o que aparece. Use só quando ele pedir para olhar a tela ou perguntar sobre algo que está nela.
+
+        Args:
+            question: O que ele quer saber sobre a tela, ou vazio para uma descrição geral.
+        """
+        vision = getattr(self, "vision", None)
+        if not vision:
+            return "Para ver a tela eu preciso do Gemini, senhor. Configure GEMINI_API_KEY no arquivo .env."
+        try:
+            png = await asyncio.to_thread(screen.capture_png)
+        except OSError as e:
+            return f"Não consegui capturar a tela, senhor: {e}"
+        return await vision(png, question.strip())
+
+    def get_agenda(self, days_ahead: int = 0) -> str:
+        """Compromissos do Google Agenda do usuário em um dia.
+
+        Args:
+            days_ahead: 0 para hoje, 1 para amanhã, e assim por diante.
+        """
+        return agenda.describe_day(config.calendar_ics_url, int(days_ahead))
+
+    def create_calendar_event(self, title: str, start: str, duration_minutes: int = 60, details: str = "") -> str:
+        """Abre o Google Agenda com um evento novo preenchido; o usuário confere e salva.
+
+        Args:
+            title: Título do evento.
+            start: Início em ISO, como '2026-12-28T15:30', ou só a data '2026-12-28' para o dia todo. Calcule a data a partir de "Agora".
+            duration_minutes: Duração em minutos.
+            details: Descrição opcional.
+        """
+        url = agenda.new_event_url(title, start, duration_minutes, details)
+        if not url:
+            return f"Não entendi a data '{start}', senhor. Diga o dia e a hora."
+        result = AppLauncher.launch_browser(url)
+        if not result["success"]:
+            return f"Não consegui abrir o Google Agenda: {result['error']}."
+        moment = datetime.fromisoformat(start.strip().replace(" ", "T"))
+        when = f"em {moment:%d/%m}" + ("" if len(start.strip()) == 10 else f" às {moment:%H:%M}")
+        return f"Abri o Google Agenda com '{title.strip()}' {when} preenchido. É só salvar, senhor."
+
+    def get_exchange_rate(self, currency: str, amount: float = 1) -> str:
+        """Cotação atual de uma moeda em reais e, se pedido, a conversão de um valor. Mais rápido que web_search para moedas.
+
+        Args:
+            currency: 'dólar', 'euro', 'libra', 'bitcoin', 'ethereum', 'iene', 'peso argentino' ou 'dólar canadense'.
+            amount: Quantia a converter para reais. 1 para só a cotação.
+        """
+        return quotes.describe(currency, float(amount or 1))
+
+    def web_search(self, query: str) -> str:
+        """Pesquisa na internet e devolve trechos de páginas e manchetes recentes. Use para notícias, cotações, resultados, preços, horários e qualquer fato atual ou que você não saiba com certeza.
+
+        Args:
+            query: Termos da busca, em português, como se digitados no Google.
+        """
+        return _outcome(web.search(query))
+
+    def play_music(self, query: str) -> str:
+        """Procura uma música, artista, álbum ou playlist no Spotify e abre o resultado.
+
+        Args:
+            query: O que tocar, como 'Tempo Perdido' ou 'Legião Urbana'.
+        """
+        query = query.strip()
+        if not query:
+            return "O que devo tocar, senhor?"
+        result = AppLauncher._open(f"spotify:search:{quote(query)}", "Spotify")
+        if not result["success"]:
+            return f"Não consegui abrir o Spotify, senhor: {result.get('error', 'erro desconhecido')}."
+        return f"Abri a busca por {query} no Spotify, senhor."
 
     def media_control(self, action: str) -> str:
         """Controla a reprodução de música.
@@ -192,6 +395,125 @@ class ToolSet:
             return "Sessão de foco encerrada, senhor. Durou menos de um minuto, então não registrei no diário."
         return f"Sessão de foco encerrada, senhor. Registrei {elapsed} minuto{'s' if elapsed > 1 else ''} na Daily Note."
 
+    async def computer_power(self, action: str) -> str:
+        """Bloqueia a tela, suspende, desliga ou reinicia o computador. Suspender, desligar e reiniciar pedem confirmação no HUD.
+
+        Args:
+            action: 'lock' (bloquear), 'sleep' (suspender), 'shutdown' (desligar em 60 s), 'restart' (reiniciar em 60 s) ou 'cancel' (cancelar o desligamento).
+        """
+        if action == "lock":
+            return "Tela bloqueada, senhor." if await asyncio.to_thread(power.lock) else NotDone(
+                "Não consegui bloquear a tela, senhor.")
+        if action == "cancel":
+            done, _ = await asyncio.to_thread(power.schedule, "cancel")
+            return "Desligamento cancelado, senhor." if done else "Não havia desligamento agendado, senhor."
+
+        labels = {"sleep": "suspender", "shutdown": "desligar", "restart": "reiniciar"}
+        if action not in labels:
+            return f"Ação de energia inválida: {action}."
+        command = {"sleep": "suspender o computador", "shutdown": "shutdown /s /t 60",
+                   "restart": "shutdown /r /t 60"}[action]
+        allowed = await self.interceptor.guard_command(
+            command, description=f"O assistente quer {labels[action]} o computador.", force_approval=True,
+            custom_reason="Programas abertos podem perder trabalho não salvo.",
+        )
+        if not allowed:
+            return NotDone(f"Tudo bem, senhor. Não vou {labels[action]} o computador.")
+        if action == "sleep":
+            return "Suspendendo o computador, senhor." if await asyncio.to_thread(power.suspend) else NotDone(
+                "Não consegui suspender o computador, senhor.")
+        done, output = await asyncio.to_thread(power.schedule, action)
+        if not done:
+            return NotDone(f"Não consegui {labels[action]} o computador, senhor: {output}")
+        verb = "desligar" if action == "shutdown" else "reiniciar"
+        return f"O computador vai {verb} em {power.SHUTDOWN_DELAY_S} segundos, senhor. Diga 'cancela o desligamento' para desfazer."
+
+    def set_brightness(self, action: str, percent: int = 50) -> str:
+        """Ajusta o brilho da tela do notebook.
+
+        Args:
+            action: 'set' (valor exato), 'up' (aumentar) ou 'down' (diminuir).
+            percent: Brilho de 0 a 100, usado apenas com 'set'.
+        """
+        if action in ("up", "down"):
+            current = power.get_brightness()
+            if current is None:
+                return "Não consigo ajustar o brilho desta tela, senhor. Monitores externos só mudam pelos botões do monitor."
+            step = power.BRIGHTNESS_STEP if action == "up" else -power.BRIGHTNESS_STEP
+            percent = current + step
+        elif action != "set":
+            return f"Ação de brilho inválida: {action}."
+        done, value = power.set_brightness(percent)
+        if not done:
+            return "Não consigo ajustar o brilho desta tela, senhor. Monitores externos só mudam pelos botões do monitor."
+        return f"Brilho em {value}%, senhor."
+
+    def find_files(self, query: str, days: int = 0, extension: str = "") -> str:
+        """Procura arquivos do usuário pelo nome na Área de Trabalho, Downloads e Documentos.
+
+        Args:
+            query: Palavras do nome do arquivo, como 'contrato aluguel'.
+            days: Só arquivos alterados nos últimos N dias. 0 para qualquer data.
+            extension: Só este tipo, como 'pdf' ou 'docx'. Vazio para qualquer tipo.
+        """
+        files = file_finder.find_files(query, int(days or 0), extension)
+        if not files:
+            return f"Nenhum arquivo com '{query}' no nome nas pastas pessoais, senhor."
+        lines = [f"- {p.name} ({datetime.fromtimestamp(p.stat().st_mtime):%d/%m/%Y}) em {p.parent}" for p in files]
+        return "Encontrei:\n" + "\n".join(lines)
+
+    def open_file(self, path: str) -> str:
+        """Abre um arquivo encontrado por find_files no programa padrão dele. Nunca executa programas.
+
+        Args:
+            path: Caminho completo do arquivo.
+        """
+        target = Path(path)
+        problem = file_finder.can_open(target)
+        if problem == "executável":
+            return NotDone("Por segurança, não abro programas nem scripts, senhor. Só documentos, imagens e mídia.")
+        if problem:
+            return NotDone(f"Não posso abrir esse arquivo, senhor: {problem}.")
+        result = AppLauncher._open(str(target), target.name)
+        return f"Abrindo {target.name}, senhor." if result["success"] else NotDone(
+            f"Não consegui abrir {target.name}: {result.get('error')}.")
+
+    # ── Lembretes ────────────────────────────────────────────────────────────
+    def set_reminder(self, text: str, minutes: float = 0, at: str = "") -> str:
+        """Cria um lembrete ou timer. O Jarvis avisa por voz e no HUD na hora, mesmo depois de reiniciar.
+
+        Args:
+            text: O que lembrar, como 'tirar o café do fogo'. Para timer, 'Timer de 5 minutos'.
+            minutes: Daqui a quantos minutos. Use este ou 'at'.
+            at: Horário 'HH:MM' (hoje, ou amanhã se já passou) ou data e hora ISO 'AAAA-MM-DDTHH:MM'.
+        """
+        current = reminders.now()
+        when = reminders.parse_when(minutes=minutes, at=at, now=current)
+        if not text.strip() or when is None:
+            return "Quando devo lembrar, senhor? Diga em quantos minutos ou a que horas."
+        self.reminders.add(text, when)
+        moment = reminders.describe(when, current)
+        return f"Combinado, senhor. {moment[0].upper()}{moment[1:]} eu lembro: {text.strip()}."
+
+    def list_reminders(self) -> str:
+        """Lista os lembretes e timers pendentes."""
+        pending = self.reminders.pending()
+        if not pending:
+            return "Não há lembretes pendentes, senhor."
+        current = reminders.now()
+        return "Lembretes:\n" + "\n".join(f"- {reminders.describe(r.due_at, current)}: {r.text}" for r in pending)
+
+    def cancel_reminder(self, query: str = "") -> str:
+        """Cancela um lembrete ou timer.
+
+        Args:
+            query: Parte do texto do lembrete. Vazio cancela o próximo a vencer.
+        """
+        removed = self.reminders.cancel(query)
+        if not removed:
+            return f"Não há lembrete com '{query}', senhor." if query else "Não há lembretes pendentes, senhor."
+        return "Lembrete cancelado: " + ", ".join(r.text for r in removed) + "."
+
     def get_system_telemetry(self, metric: str = "summary") -> str:
         """Lê o uso atual de hardware do computador.
 
@@ -226,15 +548,44 @@ class ToolSet:
         return self.vault.capture_to_inbox(content=content, entry_type=type, tags=tags)["reply"]
 
     def search_notes(self, query: str) -> str:
-        """Busca notas no Obsidian por palavras-chave.
+        """Busca notas no Obsidian pelo sentido e por palavras-chave.
 
         Args:
-            query: Termos da busca.
+            query: O assunto procurado, em palavras ou numa frase.
         """
-        results = self.rag.search_context(query, limit=6)
-        if not results:
-            return "Nenhuma nota encontrada."
-        return "\n".join(f"- {r['path']}: {r['snippet'][:250]}" for r in results)
+        lines, seen = [], set()
+        semantic = getattr(self, "semantic", None)
+        if semantic:
+            try:
+                for path, _ in semantic.search(query, limit=6):
+                    content = re.sub(r"\A---\n.*?\n---\n", "", self.rag.vault.read_note(path) or "", flags=re.DOTALL)
+                    lines.append(f"- {path}: {' '.join(content.split())[:250]}")
+                    seen.add(path)
+            except Exception as e:  # sem cota ou sem rede: a busca por palavras continua valendo
+                logger.warning(f"Busca semântica indisponível: {type(e).__name__}: {str(e)[:120]}")
+        for result in self.rag.search_context(query, limit=6):
+            if result["path"] not in seen:
+                lines.append(f"- {result['path']}: {result['snippet'][:250]}")
+        return "\n".join(lines[:6]) or "Nenhuma nota encontrada."
+
+    def remember_fact(self, fact: str) -> str:
+        """Guarda para sempre um fato sobre o usuário ou uma preferência dele. Use quando ele pedir para lembrar de algo.
+
+        Args:
+            fact: O fato em uma frase, como 'Meu time é o Atlético Mineiro'.
+        """
+        return "Vou lembrar disso, senhor." if self.memory.remember(fact) else "Eu já sabia disso, senhor."
+
+    def forget_fact(self, query: str) -> str:
+        """Apaga da memória os fatos que contêm um texto.
+
+        Args:
+            query: Parte do fato a esquecer.
+        """
+        removed = self.memory.forget(query)
+        if not removed:
+            return f"Não encontrei nada sobre '{query}' na minha memória, senhor."
+        return "Esqueci: " + "; ".join(removed) + "."
 
     def read_note(self, path: str) -> str:
         """Lê uma nota inteira do Obsidian.

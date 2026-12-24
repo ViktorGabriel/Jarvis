@@ -9,16 +9,43 @@ from typing import Callable, Deque, List, Optional
 import numpy as np
 import sounddevice as sd
 
-from core.brain.speech import Speaker
+from core.brain.speech import Speaker, resolve_engine
+from core.config import config
 
 logger = logging.getLogger("VoiceIO")
 
 BLOCK_SIZE = 1024
-SPEECH_THRESHOLD = 12.0      # volume (0-100) que conta como fala
+DEFAULT_THRESHOLD = 12.0     # volume (0-100) que conta como fala, até medir o ruído da sala
 SILENCE_SECONDS = 1.1        # silêncio que encerra a frase
 MIN_VOICED_SECONDS = 0.35    # som acima do limiar; descarta cliques e batidas
 MAX_PHRASE_SECONDS = 30.0    # evita gravar ruído contínuo para sempre
 ECHO_TAIL_SECONDS = 0.35     # reverberação da própria voz após falar
+
+
+class NoiseFloor:
+    """Mede o ruído ambiente e ajusta o volume que conta como fala.
+
+    Numa sala silenciosa uma voz baixa já passa; com ventilador ou ar-condicionado o limiar
+    sobe para o ruído não virar frase. Volumes acima do limiar (fala) não entram na medição.
+    """
+    WINDOW = 160        # ~10 s de blocos de 1024 amostras a 16 kHz
+    MIN_SAMPLES = 15    # ~1 s antes de confiar na medição
+    MIN, MAX = 5.0, 40.0
+
+    def __init__(self):
+        self._levels: Deque[float] = deque(maxlen=self.WINDOW)
+
+    @property
+    def threshold(self) -> float:
+        if len(self._levels) < self.MIN_SAMPLES:
+            return DEFAULT_THRESHOLD
+        noise = float(np.median(self._levels))
+        return min(self.MAX, max(self.MIN, noise * 2.5 + 3.0))
+
+    def observe(self, volume: float):
+        if volume > self.threshold:
+            return  # é fala (ou uma batida), não o ruído da sala
+        self._levels.append(volume)
 
 
 class VoiceIO:
@@ -32,7 +59,12 @@ class VoiceIO:
 
         self.is_recording = False
         self.is_playing = False
-        self.speaker = Speaker(voice_name)
+        self.noise = NoiseFloor()
+        self.speaker = Speaker(
+            voice_name,
+            engine=resolve_engine(config.speech_engine, config.piper_model_path),
+            piper_model=config.piper_model_path,
+        )
         self.speaker.on_start = self._on_speech_start
         self.speaker.on_end = self._on_speech_end
 
@@ -50,6 +82,11 @@ class VoiceIO:
         self._echo_level = 0.0
         self._loud_blocks = 0
         self._interrupted = False
+
+    @property
+    def speech_threshold(self) -> float:
+        """SPEECH_THRESHOLD no .env fixa o valor; sem ele, segue o ruído medido."""
+        return config.speech_threshold if config.speech_threshold is not None else self.noise.threshold
 
     def set_volume_listener(self, callback: Callable[[float], None]):
         self.on_volume_level = callback
@@ -152,8 +189,11 @@ class VoiceIO:
             return
 
         pcm16 = (np.clip(indata, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
+        threshold = self.speech_threshold
         with self._speech_lock:
-            if vol > SPEECH_THRESHOLD:
+            if not self._is_speaking_active:
+                self.noise.observe(vol)
+            if vol > threshold:
                 if not self._is_speaking_active:
                     self._speech_buffer.extend(self._pre_roll)
                     self._pre_roll.clear()

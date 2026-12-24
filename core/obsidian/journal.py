@@ -2,8 +2,7 @@ import re
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import List, Dict, Optional, Any, Tuple
-from core.config import config
+from typing import List, Dict, Optional, Any
 from core.obsidian.vault_manager import ObsidianVaultManager
 
 # Textos de preenchimento do modelo da nota: não são tarefas e não devem ser herdados
@@ -76,7 +75,7 @@ class JournalManager:
                 timeout=5
             )
             if res.returncode == 0 and res.stdout:
-                lines = [l for l in res.stdout.strip().splitlines() if l.strip()]
+                lines = [line for line in res.stdout.strip().splitlines() if line.strip()]
                 return len(lines)
         except Exception:
             pass

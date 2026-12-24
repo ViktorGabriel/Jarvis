@@ -16,7 +16,7 @@ logger = logging.getLogger("DockerManager")
 
 
 class DockerManager:
-    """Gerenciador de infraestrutura local, containers Docker e health checks de servicos."""
+    """Gerenciador de infraestrutura local, containers Docker e health checks de serviços."""
 
     DEFAULT_PORTS = {
         "postgres": 5432,
@@ -57,22 +57,22 @@ class DockerManager:
             stderr = res.stderr if res.stderr is not None else ""
             return res.returncode, stdout, stderr
         except FileNotFoundError:
-            return -1, "", f"Comando '{cmd[0]}' nao encontrado no PATH do sistema operacional."
+            return -1, "", f"Comando '{cmd[0]}' não encontrado no PATH do sistema operacional."
         except subprocess.TimeoutExpired:
             return -1, "", f"Comando '{' '.join(cmd)}' excedeu o tempo limite de {timeout}s."
         except Exception as e:
             return -1, "", str(e)
 
     def is_docker_running(self) -> Tuple[bool, str]:
-        """Verifica preliminarmente se o daemon do Docker esta ativo."""
+        """Verifica preliminarmente se o daemon do Docker está ativo."""
         code, out, err = self._run_cmd(["docker", "info"], timeout=5)
         if code == 0:
-            return True, "Docker daemon esta ativo e respondendo."
+            return True, "Docker daemon está ativo e respondendo."
 
         err_lower = (err + out).lower()
-        if "not found" in err_lower or "nao encontrado" in err_lower:
-            return False, "O Docker CLI nao esta instalado ou nao foi encontrado nas variaveis de ambiente."
-        return False, "O Docker Desktop/daemon nao esta em execucao no sistema."
+        if "not found" in err_lower or "não encontrado" in err_lower:
+            return False, "O Docker CLI não está instalado ou não foi encontrado nas variáveis de ambiente."
+        return False, "O Docker Desktop/daemon não está em execução no sistema."
 
     def inspect_services(self, all_containers: bool = False) -> Dict[str, Any]:
         """Inspeciona containers ativos ou todos os containers do sistema."""
@@ -83,7 +83,7 @@ class DockerManager:
                 "is_docker_running": False,
                 "containers": [],
                 "containers_count": 0,
-                "reply": f"O Docker esta desligado no momento, senhor. {status_msg}",
+                "reply": f"O Docker está desligado no momento, senhor. {status_msg}",
             }
 
         cmd = ["docker", "ps", "--format", "{{json .}}"]
@@ -98,7 +98,7 @@ class DockerManager:
                 "containers": [],
                 "containers_count": 0,
                 "error": err,
-                "reply": f"Nao foi possivel inspecionar os containers: {err.strip()[:100]}",
+                "reply": f"Não foi possível inspecionar os containers: {err.strip()[:100]}",
             }
 
         containers = []
@@ -121,7 +121,7 @@ class DockerManager:
 
         count = len(containers)
         if count == 0:
-            mode_desc = "no sistema" if all_containers else "em execucao"
+            mode_desc = "no sistema" if all_containers else "em execução"
             reply = f"Nenhum container encontrado {mode_desc}, senhor."
         else:
             names = [c.get("name", "container") for c in containers[:3]]
@@ -143,13 +143,13 @@ class DockerManager:
         target: Optional[str] = None,
         compose_file: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Inicia, para ou reinicia containers Docker ou servicos do docker-compose."""
+        """Inicia, para ou reinicia containers Docker ou serviços do docker-compose."""
         act_clean = (action or "start").lower().strip()
         if act_clean not in ["start", "stop", "restart"]:
             return {
                 "success": False,
-                "error": f"Acao '{action}' invalida. Use start, stop ou restart.",
-                "reply": f"Acao '{action}' nao suportada. Posso iniciar, parar ou reiniciar servicos.",
+                "error": f"Ação '{action}' inválida. Use start, stop ou restart.",
+                "reply": f"Ação '{action}' não suportada. Posso iniciar, parar ou reiniciar serviços.",
             }
 
         is_running, status_msg = self.is_docker_running()
@@ -157,7 +157,7 @@ class DockerManager:
             return {
                 "success": False,
                 "is_docker_running": False,
-                "reply": f"Nao foi possivel executar '{act_clean}'. {status_msg}",
+                "reply": f"Não foi possível executar '{act_clean}'. {status_msg}",
             }
 
         target_clean = (target or "").strip()
@@ -171,8 +171,8 @@ class DockerManager:
             if not comp_path.exists():
                 return {
                     "success": False,
-                    "error": f"Arquivo compose '{compose_file}' nao encontrado.",
-                    "reply": f"Arquivo docker-compose '{compose_file}' nao foi localizado no workspace, senhor.",
+                    "error": f"Arquivo compose '{compose_file}' não encontrado.",
+                    "reply": f"Arquivo docker-compose '{compose_file}' não foi localizado no workspace, senhor.",
                 }
 
             if act_clean == "start":
@@ -199,7 +199,7 @@ class DockerManager:
                 if not ids:
                     return {
                         "success": True,
-                        "reply": "Nenhum container em execucao para parar, senhor.",
+                        "reply": "Nenhum container em execução para parar, senhor.",
                     }
                 cmd = ["docker", act_clean, *ids]
             else:
@@ -214,7 +214,7 @@ class DockerManager:
         if code == 0:
             target_desc = f"'{target_clean}'" if target_clean and target_clean.lower() != "all" else "do projeto"
             action_pt = {"start": "inicializados", "stop": "finalizados", "restart": "reiniciados"}.get(act_clean, act_clean)
-            reply = f"Servicos {target_desc} {action_pt} com sucesso, senhor."
+            reply = f"Serviços {target_desc} {action_pt} com sucesso, senhor."
             return {
                 "success": True,
                 "action": act_clean,
@@ -228,7 +228,7 @@ class DockerManager:
             if "port is already allocated" in err_msg.lower() or "address already in use" in err_msg.lower():
                 port_match = re.search(r"bind:.*?(\d+)", err_msg)
                 port_info = f" na porta {port_match.group(1)}" if port_match else ""
-                reply = f"Erro ao iniciar servico: conflito de porta{port_info}. Ja existe outro processo em uso."
+                reply = f"Erro ao iniciar serviço: conflito de porta{port_info}. Já existe outro processo em uso."
             else:
                 reply = f"Falha ao executar '{act_clean}': {err_msg.strip()[:120]}"
 
@@ -247,7 +247,7 @@ class DockerManager:
         target: Optional[str] = None,
         compose_file: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Executa operacoes com perda de estado (down com volumes, prune, rm) sob trava de seguranca."""
+        """Executa operações com perda de estado (down com volumes, prune, rm) sob trava de segurança."""
         act_clean = (action or "").lower().strip()
 
         if act_clean == "down_volumes":
@@ -257,38 +257,38 @@ class DockerManager:
             else:
                 cmd = ["docker", "compose", "down", "-v"]
             risk_desc = (
-                "Atencao: isto encerrara os containers e apagara todos os volumes de dados locais do projeto."
+                "Atenção: isto encerrará os containers e apagará todos os volumes de dados locais do projeto."
             )
 
         elif act_clean == "prune_system":
             cmd = ["docker", "system", "prune", "-f"]
             risk_desc = (
-                "Atencao: isto removera todos os containers inativos, redes nao utilizadas e dados temporarios do Docker."
+                "Atenção: isto removerá todos os containers inativos, redes não utilizadas e dados temporários do Docker."
             )
 
         elif act_clean == "remove_container":
             if not target or not target.strip():
                 return {
                     "success": False,
-                    "error": "Nome do container alvo e obrigatorio para remocao.",
+                    "error": "Nome do container alvo é obrigatório para remoção.",
                     "reply": "Por favor, especifique o container que deseja remover, senhor.",
                 }
             cmd = ["docker", "rm", "-f", target.strip()]
             risk_desc = (
-                f"Atencao: isto forcara a exclusao definitiva do container '{target.strip()}'. Confirmar operacao?"
+                f"Atenção: isto forçará a exclusão definitiva do container '{target.strip()}'. Confirmar operação?"
             )
 
         else:
             return {
                 "success": False,
-                "error": f"Acao destrutiva '{action}' desconhecida. Use down_volumes, prune_system ou remove_container.",
-                "reply": f"Acao destrutiva '{action}' invalida, senhor.",
+                "error": f"Ação destrutiva '{action}' desconhecida. Use down_volumes, prune_system ou remove_container.",
+                "reply": f"Ação destrutiva '{action}' inválida, senhor.",
             }
 
         cmd_str = " ".join(cmd)
 
         if self.interceptor:
-            logger.warning(f"Operacao destrutiva solicitada: {cmd_str}. Solicitando aprovacao preventiva no HUD...")
+            logger.warning(f"Operação destrutiva solicitada: {cmd_str}. Solicitando aprovação preventiva no HUD...")
             approved = await self.interceptor.guard_command(
                 command=cmd_str,
                 description=risk_desc,
@@ -298,18 +298,18 @@ class DockerManager:
                     "success": False,
                     "approved": False,
                     "command": cmd_str,
-                    "reply": "Operacao cancelada pelo usuario no HUD, senhor. Nenhum container ou volume foi alterado.",
+                    "reply": "Operação cancelada pelo usuário no HUD, senhor. Nenhum container ou volume foi alterado.",
                 }
         else:
-            logger.error("Tentativa de operacao destrutiva sem SafetyInterceptor configurado!")
+            logger.error("Tentativa de operação destrutiva sem SafetyInterceptor configurado!")
             return {
                 "success": False,
                 "approved": False,
-                "error": "SafetyInterceptor nao configurado. Operacao destrutiva abortada por seguranca.",
-                "reply": "Operacao abortada: modulo de governanca e aprovacao indisponivel, senhor.",
+                "error": "SafetyInterceptor não configurado. Operação destrutiva abortada por segurança.",
+                "reply": "Operação abortada: módulo de governança e aprovação indisponível, senhor.",
             }
 
-        logger.info(f"Operacao autorizada pelo usuario. Executando: {cmd_str}")
+        logger.info(f"Operação autorizada pelo usuário. Executando: {cmd_str}")
         code, out, err = await asyncio.to_thread(self._run_cmd, cmd, timeout=180)
         if code == 0:
             return {
@@ -318,7 +318,7 @@ class DockerManager:
                 "action": act_clean,
                 "command": cmd_str,
                 "output": out,
-                "reply": "Operacao de infraestrutura concluida com sucesso apos sua autorizacao, senhor.",
+                "reply": "Operação de infraestrutura concluída com sucesso após sua autorização, senhor.",
             }
         else:
             return {
@@ -327,7 +327,7 @@ class DockerManager:
                 "action": act_clean,
                 "command": cmd_str,
                 "error": err,
-                "reply": f"Erro durante a execucao da limpeza autorizada: {err.strip()[:100]}",
+                "reply": f"Erro durante a execução da limpeza autorizada: {err.strip()[:100]}",
             }
 
     def check_health(
@@ -348,12 +348,12 @@ class DockerManager:
         return self._check_tcp_port(host, actual_port, target_name=target_clean)
 
     def _check_tcp_port(self, host: str, port: int, target_name: str) -> Dict[str, Any]:
-        """Verifica se a porta TCP esta aberta e medindo a latencia de conexao."""
+        """Verifica se a porta TCP está aberta e medindo a latência de conexão."""
         t0 = time.perf_counter()
         try:
             with socket.create_connection((host, port), timeout=2.0):
                 latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-                reply = f"Servico '{target_name}' esta ativo na porta {port} (latencia: {latency_ms}ms)."
+                reply = f"Serviço '{target_name}' está ativo na porta {port} (latência: {latency_ms}ms)."
                 return {
                     "success": True,
                     "target": target_name,
@@ -374,7 +374,7 @@ class DockerManager:
                 "port": port,
                 "reachable": False,
                 "status": "closed",
-                "reply": f"Nenhum servico respondendo na porta {port} ({target_name}). O container pode estar inativo.",
+                "reply": f"Nenhum serviço respondendo na porta {port} ({target_name}). O container pode estar inativo.",
             }
         except socket.timeout:
             return {
@@ -413,7 +413,7 @@ class DockerManager:
                 code = resp.status
                 is_ok = 200 <= code < 400
                 status_word = "ativo" if is_ok else "com falha"
-                reply = f"API {target_name} esta {status_word} ({code}) com latencia de {latency_ms}ms."
+                reply = f"API {target_name} está {status_word} ({code}) com latência de {latency_ms}ms."
                 return {
                     "success": True,
                     "target": target_name,
@@ -444,11 +444,11 @@ class DockerManager:
                 "url": url,
                 "healthy": False,
                 "error": str(e),
-                "reply": f"Nao foi possivel alcancar o endpoint HTTP {url}: {e}",
+                "reply": f"Não foi possível alcançar o endpoint HTTP {url}: {e}",
             }
 
     def _find_default_compose_file(self) -> Optional[Path]:
-        """Procura por arquivo docker-compose padrao no workspace."""
+        """Procura por arquivo docker-compose padrão no workspace."""
         candidates = [
             self.workspace_root / "docker-compose.yml",
             self.workspace_root / "docker-compose.yaml",

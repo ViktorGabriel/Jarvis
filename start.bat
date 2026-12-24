@@ -18,11 +18,13 @@ if not exist "venv\Scripts\python.exe" (
     echo [ERRO] Python 3.12 ou mais novo nao encontrado: https://www.python.org/downloads
     goto erro
 )
-venv\Scripts\python.exe -c "import websockets, sounddevice, comtypes, watchdog, pycaw" >nul 2>&1
+REM Reinstala quando core\requirements.txt muda desde a ultima instalacao
+fc /b core\requirements.txt venv\requirements.installed >nul 2>&1
 if errorlevel 1 (
     echo Instalando as dependencias do nucleo...
     venv\Scripts\python.exe -m pip install -r core\requirements.txt
     if errorlevel 1 goto erro
+    copy /y core\requirements.txt venv\requirements.installed >nul
 )
 
 REM 2. Configuracao

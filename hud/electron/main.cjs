@@ -1,10 +1,12 @@
-const { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, session } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, clipboard, globalShortcut, ipcMain, session, shell } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
+const { resolveRoot } = require('./home.cjs');
+const { loginItemOptions, startsHidden } = require('./startup.cjs');
 
-const ROOT = path.resolve(__dirname, '../..');
+const ROOT = resolveRoot({ isPackaged: app.isPackaged, dirname: __dirname, resourcesPath: process.resourcesPath, env: process.env });
 const ICON = path.join(__dirname, '../public/icon.png');
 const IS_DEV = process.env.JARVIS_DEV === '1';
 const DEV_URL = 'http://127.0.0.1:5173';
@@ -20,6 +22,7 @@ let restarts = 0;
 /** Mesma porta que o núcleo Python lê do .env. */
 function readPort() {
   if (process.env.WS_PORT) return Number(process.env.WS_PORT);
+  if (!ROOT) return 8765;
   try {
     const match = fs.readFileSync(path.join(ROOT, '.env'), 'utf8').match(/^\s*WS_PORT\s*=\s*["']?(\d+)/m);
     if (match) return Number(match[1]);
@@ -45,6 +48,10 @@ function isCoreRunning() {
 /** Sobe o núcleo junto com o HUD, a menos que ele já esteja rodando em outro terminal. */
 async function startCore() {
   if (isQuitting || (await isCoreRunning())) return;
+  if (!ROOT) {
+    console.error('[HUD] Pasta do Jarvis desconhecida: defina JARVIS_HOME ou reinstale a partir do projeto.');
+    return;
+  }
   const python = path.join(ROOT, 'venv/Scripts/python.exe');
   if (!fs.existsSync(python)) {
     console.error('[HUD] venv não encontrado. Rode o start.bat para preparar o ambiente.');
@@ -101,7 +108,8 @@ function createWindow() {
     },
   });
 
-  mainWindow.once('ready-to-show', showWindow);
+  // Aberto junto com o Windows, espera na bandeja
+  if (!startsHidden(process.argv)) mainWindow.once('ready-to-show', showWindow);
   mainWindow.on('close', (event) => {
     if (isQuitting) return;
     event.preventDefault();
@@ -126,11 +134,23 @@ function createWindow() {
   else mainWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { port: String(PORT) } });
 }
 
+function startupOptions(enabled) {
+  return loginItemOptions(enabled, { isPackaged: app.isPackaged, execPath: process.execPath, appPath: app.getAppPath() });
+}
+
 function createTray() {
   tray = new Tray(ICON);
   tray.setToolTip('Jarvis');
+  // Mesmos path e args ao consultar: o Windows guarda uma entrada por combinação
+  const { openAtLogin } = app.getLoginItemSettings(startupOptions(true));
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Abrir Jarvis', click: showWindow },
+    {
+      label: 'Iniciar com o Windows',
+      type: 'checkbox',
+      checked: openAtLogin,
+      click: (item) => app.setLoginItemSettings(startupOptions(item.checked)),
+    },
     { type: 'separator' },
     { label: 'Sair', click: () => app.quit() },
   ]));
@@ -142,6 +162,9 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', showWindow);
+
+  // Sem isto o Windows não mostra as notificações do app
+  app.setAppUserModelId('com.jarvis.hud');
 
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
@@ -170,3 +193,21 @@ ipcMain.on('window-attention', () => {
   mainWindow.moveTop();
   mainWindow.flashFrame(true);
 });
+// Lembretes e pedidos de autorização com a janela escondida ou atrás de outras
+ipcMain.on('notify', (_event, title, body) => {
+  if (!Notification.isSupported() || mainWindow?.isFocused()) return;
+  const notification = new Notification({ title: String(title).slice(0, 120), body: String(body).slice(0, 300), icon: ICON });
+  notification.on('click', showWindow);
+  notification.show();
+});
+
+// Links das respostas abrem no navegador padrão; só http(s), nunca file: ou programas
+ipcMain.on('open-link', (_event, url) => {
+  try {
+    const { protocol } = new URL(String(url));
+    if (protocol === 'http:' || protocol === 'https:') shell.openExternal(String(url));
+  } catch {
+    // não é uma URL
+  }
+});
+ipcMain.on('copy-text', (_event, text) => clipboard.writeText(String(text)));

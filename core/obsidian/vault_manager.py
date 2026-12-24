@@ -1,4 +1,3 @@
-import os
 import re
 from pathlib import Path
 from typing import List, Dict, Optional, Any
@@ -55,7 +54,7 @@ class ObsidianVaultManager:
     def list_notes(self, subfolder: Optional[str] = None) -> List[Dict[str, str]]:
         """Lista todas as notas markdown na pasta especificada ou em todo o cofre."""
         base = self.vault_path / subfolder if subfolder else self.vault_path
-        notes = []
+        notes: List[Dict[str, Any]] = []
         if not base.exists():
             return notes
         for p in base.rglob("*.md"):
@@ -69,7 +68,7 @@ class ObsidianVaultManager:
             })
         return notes
 
-    def create_atomic_project_note(self, title: str, summary: str, tags: List[str], related_notes: List[str] = None) -> Path:
+    def create_atomic_project_note(self, title: str, summary: str, tags: List[str], related_notes: Optional[List[str]] = None) -> Path:
         """Cria uma nota atômica no Human/Projects conectada via bi-links."""
         clean_title = re.sub(r'[\\/*?:"<>|]', "", title).strip()
         filename = f"{clean_title}.md"

@@ -1,0 +1,5 @@
+# Ferramentas de desenvolvimento e CI, fora do Jarvis instalado
+-r core/requirements.txt
+pytest==9.1.1
+ruff==0.15.3
+mypy==1.19.1

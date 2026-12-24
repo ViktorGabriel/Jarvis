@@ -6,8 +6,14 @@ import type {
   FocusSession,
   HardwareMetrics,
   Message,
+  QuotaStatus,
+  SettingsState,
+  SettingsValues,
+  WeatherSnapshot,
   VoiceStatus,
 } from '../types';
+import { upsertMessage } from '../lib/messages';
+import { desktopNotification } from '../lib/notifications';
 
 const RECONNECT_MS = 2000;
 const MAX_MESSAGES = 300;
@@ -30,6 +36,9 @@ export function useJarvisSocket() {
   const [detail, setDetail] = useState('');
   const [hardware, setHardware] = useState<HardwareMetrics | null>(null);
   const [focus, setFocus] = useState<FocusSession | null>(null);
+  const [quota, setQuota] = useState<QuotaStatus | null>(null);
+  const [weather, setWeather] = useState<WeatherSnapshot | null>(null);
+  const [settings, setSettings] = useState<SettingsState | null>(null);
   const [voice, setVoice] = useState<VoiceStatus>({ mic_enabled: false, speech_enabled: false, wake_word: null });
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [diffs, setDiffs] = useState<DiffPreview[]>([]);
@@ -41,9 +50,7 @@ export function useJarvisSocket() {
   const volumeListener = useRef<(volume: number) => void>(() => {});
 
   const addMessage = useCallback((message: Message) => {
-    setMessages((prev) =>
-      prev.some((m) => m.id === message.id) ? prev : [...prev, message].slice(-MAX_MESSAGES),
-    );
+    setMessages((prev) => upsertMessage(prev, message, MAX_MESSAGES));
   }, []);
 
   useEffect(() => {
@@ -60,13 +67,24 @@ export function useJarvisSocket() {
           volumeListener.current(data.volume);
           break;
         case 'TRANSCRIPT':
-          addMessage(newMessage(data.sender, data.text, data.id));
+          addMessage({ ...newMessage(data.sender, data.text, data.id), partial: data.partial === true });
           break;
         case 'NOTIFICATION':
           addMessage(newMessage(data.level, data.message));
           break;
+        case 'HISTORY':
+          // Conversa anterior: só preenche a tela vazia, para não embaralhar uma conversa em andamento
+          setMessages((prev) => (prev.length ? prev : (data.messages as Message[]).slice(-MAX_MESSAGES)));
+          break;
+        case 'SETTINGS':
+          setSettings(data);
+          break;
+        case 'WEATHER':
+          setWeather(data.weather ?? null);
+          break;
         case 'SYSTEM_METRICS':
           setHardware(data.hardware);
+          setQuota(data.quota ?? null);
           setFocus(
             data.deep_work.is_active
               ? {
@@ -114,6 +132,8 @@ export function useJarvisSocket() {
         if (closed) return;
         const { event, data } = JSON.parse(raw);
         handleEvent(event, data);
+        const note = desktopNotification(event, data);
+        if (note) window.jarvisElectron?.notify(note.title, note.body);
       };
       socket.onclose = () => {
         if (closed) return;
@@ -123,6 +143,7 @@ export function useJarvisSocket() {
         setDetail('');
         setHardware(null);
         setFocus(null);
+        setQuota(null);
         setApprovals([]);
         setDiffs([]);
         volumeListener.current(0);
@@ -183,6 +204,10 @@ export function useJarvisSocket() {
     detail,
     hardware,
     focus,
+    quota,
+    weather,
+    settings,
+    saveSettings: (changes: Partial<SettingsValues>) => send('SETTINGS_UPDATE', { changes }),
     voice,
     approval,
     diff,

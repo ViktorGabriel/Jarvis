@@ -24,6 +24,40 @@ export interface HardwareMetrics {
   alert: TelemetryAlert | null;
 }
 
+/** Cota do Gemini esgotada: quando volta (ms desde 1970) e se é a diária */
+export interface QuotaStatus {
+  retry_at: number;
+  daily: boolean;
+}
+
+/** Clima de agora na cidade padrão, enviado pelo núcleo */
+export interface WeatherSnapshot {
+  city: string;
+  temperature: number;
+  feels_like: number;
+  condition: string;
+  low: number;
+  high: number;
+  rain: number;
+}
+
+/** Opções editáveis pelo HUD (data/settings.json, por cima do .env) */
+export interface SettingsValues {
+  home_city: string;
+  wake_word: string;
+  local_wake_word: boolean;
+  speech_engine: 'auto' | 'piper' | 'sapi';
+  speech_voice: string;
+  calendar_ics_url: string;
+}
+
+export interface SettingsState {
+  values: SettingsValues;
+  /** Opções que só valem depois de reiniciar */
+  restart: (keyof SettingsValues)[];
+  errors: string[];
+}
+
 export interface FocusSession {
   endsAt: number;
   targetSeconds: number;
@@ -57,7 +91,9 @@ export interface DiffPreview {
 
 export interface Message {
   id: string;
-  sender: 'user' | 'jarvis' | 'info' | 'warning';
+  sender: 'user' | 'jarvis' | 'info' | 'warning' | 'reminder';
   text: string;
   time: string;
+  /** Resposta ainda chegando em streaming */
+  partial?: boolean;
 }

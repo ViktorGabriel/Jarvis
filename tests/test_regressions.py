@@ -315,7 +315,7 @@ def test_any_site_opens_without_the_model(text, expected):
 @pytest.mark.parametrize("text", [
     "abre o arquivo main.py",
     "abre o main.py",
-    "abre a calculadora",
+    "abre a planilha de custos",
     "vai chover amanhã?",
 ])
 def test_open_requests_that_are_not_sites_go_to_the_model(text):
@@ -344,6 +344,166 @@ def test_website_tool_never_opens_other_schemes(monkeypatch):
         tools.open_website(target)
     assert all(t.startswith("https://duckduckgo.com/?q=") for t in opened)
     assert tools.open_website("xvideos.com") == "Abrindo xvideos.com, senhor." and opened[-1] == "https://xvideos.com"
+
+
+# ── Clima e pesquisa ─────────────────────────────────────────────────────────
+@pytest.mark.parametrize("text, city, days", [
+    ("como está o clima em Contagem?", "contagem", 0),
+    ("Jarvis, previsão do tempo para Belo Horizonte amanhã", "belo horizonte", 1),
+    ("vai chover em São Paulo depois de amanhã?", "sao paulo", 2),
+    ("temperatura em BH agora", "bh", 0),
+    ("clima de Contagem hoje", "contagem", 0),
+    ("como vai estar o tempo amanhã no Rio de Janeiro", "rio de janeiro", 1),
+])
+def test_weather_questions_are_answered_without_the_model(text, city, days):
+    assert match_intent(text) == ("get_weather", {"city": city, "days_ahead": days})
+
+
+@pytest.mark.parametrize("text", [
+    "quanto tempo de execução levou o pytest?",
+    "qual a temperatura da cpu?",
+    "o clima na empresa está tenso",
+    "como está o clima no trabalho?",
+])
+def test_sentences_that_only_look_like_weather_go_to_the_model(text):
+    assert match_intent(text) is None
+
+
+_GEO = {"results": [
+    {"name": "Contagem", "admin1": "Minas Gerais", "country": "Brasil", "country_code": "BR", "latitude": -19.93, "longitude": -44.05},
+    {"name": "Contagem", "admin1": "Distrito Federal", "country": "Brasil", "country_code": "BR", "latitude": -15.65, "longitude": -47.88},
+]}
+_FORECAST = {
+    "current": {"temperature_2m": 24.4, "apparent_temperature": 25.1, "relative_humidity_2m": 61,
+                "weather_code": 2, "wind_speed_10m": 9.7},
+    "daily": {"time": ["2026-12-24", "2026-12-25", "2026-12-26"], "weather_code": [2, 63, 0],
+              "temperature_2m_min": [17.2, 18.0, 16.4], "temperature_2m_max": [28.3, 25.6, 29.9],
+              "precipitation_probability_max": [30, 85, 5]},
+}
+
+
+@pytest.fixture
+def open_meteo(monkeypatch):
+    """Responde como a API do Open-Meteo e guarda o que foi pedido."""
+    from core.system import weather
+    asked = []
+
+    def fake_get(url, params):
+        asked.append((url, dict(params)))
+        if "geocoding" in url:
+            name = params["name"].lower()
+            return _GEO if name == "contagem" else {"results": [{**_GEO["results"][0], "name": params["name"]}]} if name != "xyzw" else {}
+        return _FORECAST
+    monkeypatch.setattr(weather, "_get", fake_get)
+    return asked
+
+
+def test_weather_report_is_spoken_in_plain_portuguese(open_meteo):
+    reply = ToolSet.__new__(ToolSet).get_weather("Contagem")
+    assert reply.startswith("Em Contagem (MG), agora faz 24 graus")
+    for part in ["sensação de 25 graus", "parcialmente nublado", "umidade de 61%", "mínima de 17 e máxima de 28 graus", "30% de chance de chuva"]:
+        assert part in reply
+    assert "°" not in reply
+
+
+def test_weather_forecast_for_another_day_and_state(open_meteo):
+    reply = ToolSet.__new__(ToolSet).get_weather("Contagem, DF", days_ahead=1)
+    assert reply.startswith("Amanhã (25/12) em Contagem (DF)") and "chuva moderada" in reply and "85%" in reply
+    assert open_meteo[-1][1]["latitude"] == -15.65
+
+
+def test_weather_aliases_and_honest_failures(open_meteo, monkeypatch):
+    tools = ToolSet.__new__(ToolSet)
+    tools.get_weather("bh")
+    assert open_meteo[0][1]["name"] == "Belo Horizonte"
+    assert "Não encontrei a cidade" in tools.get_weather("xyzw")
+    assert "próximos 7 dias" in tools.get_weather("Contagem", days_ahead=9)
+    monkeypatch.setattr(config, "home_city", "")
+    assert "De qual cidade" in tools.get_weather("")
+    monkeypatch.setattr(config, "home_city", "Contagem")
+    assert tools.get_weather("").startswith("Em Contagem (MG)")
+
+    from core.system import cache, weather
+    cache.clear_all()  # Contagem acabou de ser consultada: sem limpar, o cache responderia
+    monkeypatch.setattr(weather, "_get", lambda url, params: (_ for _ in ()).throw(httpx.ConnectError("sem rede")))
+    assert "Não consegui consultar o clima" in tools.get_weather("Contagem")
+
+
+_BING = """<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>
+<item><title>Dólar hoje: cotação em tempo real</title><link>https://www.exemplo.com.br/dolar</link>
+<description>A taxa de câmbio comercial do dólar hoje é &lt;b&gt;5,66&lt;/b&gt; reais.</description></item>
+<item><title>Quanto está o dólar hoje? - G1</title><link>https://g1.globo.com/economia/dolar</link>
+<description>Na véspera, o dólar fechou a R$ 5,6547.</description></item>
+<item><title>Loterias | CAIXA</title><link>https://loterias.caixa.gov.br/</link>
+<description>Sorteios e prêmios das loterias.</description></item>
+</channel></rss>"""
+_NEWS = """<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>
+<item><title>Dólar sobe a R$ 5,72 - UOL</title><link>https://news.google.com/y</link>
+<pubDate>Tue, 08 Dec 2026 08:00:00 GMT</pubDate></item>
+<item><title>Dólar fecha estável, a R$ 5,65 - InfoMoney</title><link>https://news.google.com/x</link>
+<pubDate>Tue, 22 Dec 2026 20:54:53 GMT</pubDate><source url="https://www.infomoney.com.br">InfoMoney</source></item>
+</channel></rss>"""
+
+
+def test_web_search_returns_results_for_the_model(monkeypatch):
+    from core.system import web_search
+    monkeypatch.setattr(web_search, "_get", lambda url, params: _NEWS if "news.google" in url else _BING)
+    result = ToolSet.__new__(ToolSet).web_search("cotação do dólar hoje")
+    assert "Dólar hoje: cotação em tempo real (exemplo.com.br): A taxa de câmbio comercial do dólar hoje é 5,66 reais." in result
+    assert "g1.globo.com" in result and "<b>" not in result
+    # O feed do Bing pesa uma palavra só: o que não tem a ver com a busca fica de fora
+    assert "Loterias" not in result
+    # Notícias primeiro, da mais nova para a mais antiga
+    newest, older = result.index("InfoMoney (22/12/2026)"), result.index("UOL (08/12/2026)")
+    assert newest < older < result.index("exemplo.com.br")
+
+
+def test_web_search_failures_are_not_reported_as_answers(monkeypatch):
+    from core.brain.tools import NotDone
+    from core.system import web_search
+    monkeypatch.setattr(web_search, "_get", lambda url, params: (_ for _ in ()).throw(httpx.ConnectError("sem rede")))
+    result = ToolSet.__new__(ToolSet).web_search("qualquer coisa")
+    assert isinstance(result, NotDone) and "Não consegui pesquisar" in result
+
+    monkeypatch.setattr(web_search, "_get", lambda url, params: "<rss><channel></channel></rss>")
+    assert "Nenhum resultado" in ToolSet.__new__(ToolSet).web_search("asdkjhqwe")
+
+
+def test_assistant_knows_it_can_search():
+    from core.brain.prompts import JARVIS_SYSTEM_INSTRUCTION
+    assert "web_search" in JARVIS_SYSTEM_INSTRUCTION and "get_weather" in JARVIS_SYSTEM_INSTRUCTION
+    assert "não tem acesso à internet" not in JARVIS_SYSTEM_INSTRUCTION
+
+
+def test_announced_search_without_a_tool_call_is_carried_out(tmp_path, monkeypatch):
+    searched = []
+    monkeypatch.setattr(ToolSet, "web_search", lambda self, query: searched.append(query) or "dólar a R$ 5,66")
+    brain = _brain(tmp_path, [
+        _response("Vou pesquisar isso para o senhor."),
+        _response(calls=[("web_search", {"query": "cotação do dólar"})]),
+        _response("O dólar está em R$ 5,66, senhor."),
+    ])
+    reply = asyncio.run(brain.process_user_intent("como fechou a bolsa hoje?"))["reply"]
+    assert searched == ["cotação do dólar"] and reply == "O dólar está em R$ 5,66, senhor."
+
+
+def test_endless_searching_ends_in_an_answer_not_raw_results(tmp_path, monkeypatch):
+    """O Gemini real pesquisou 8 vezes e o usuário ouviu a lista crua de resultados."""
+    monkeypatch.setattr(ToolSet, "web_search", lambda self, query: f"Resultados da web para '{query}': ...")
+    searches = [_response(calls=[("web_search", {"query": f"busca {i}"})]) for i in range(20)]
+    brain = _brain(tmp_path, searches[:8] + [_response("O presidente do Banco Central é Gabriel Galípolo, senhor.")])
+    reply = asyncio.run(brain.process_user_intent("quem é o presidente do Banco Central?"))["reply"]
+    assert reply == "O presidente do Banco Central é Gabriel Galípolo, senhor."
+    final = brain.client.models.generate_content.call_args.kwargs["config"]
+    assert final.tool_config.function_calling_config.mode == "NONE"
+
+
+def test_unlikely_rain_is_not_announced_as_rain(open_meteo, monkeypatch):
+    dry = {**_FORECAST, "daily": {**_FORECAST["daily"], "weather_code": [2, 51, 0], "precipitation_probability_max": [30, 2, 5]}}
+    from core.system import weather
+    monkeypatch.setattr(weather, "_get", lambda url, params: _GEO if "geocoding" in url else dry)
+    reply = ToolSet.__new__(ToolSet).get_weather("Contagem", days_ahead=1)
+    assert "pouca chance de garoa" in reply and "garoa fraca" not in reply
 
 
 def test_every_shortcut_targets_an_existing_tool():

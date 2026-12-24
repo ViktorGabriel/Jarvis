@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 import re
 import subprocess
 import time
@@ -182,7 +181,7 @@ class SOPParser:
 
             # Remove blocos de código para extrair a descrição limpa
             desc_text = re.sub(r"```.*?```", "", sec_clean, flags=re.DOTALL)
-            desc_lines = [l.strip() for l in desc_text.splitlines()[1:] if l.strip() and not l.strip().startswith("#")]
+            desc_lines = [line.strip() for line in desc_text.splitlines()[1:] if line.strip() and not line.strip().startswith("#")]
             description = " ".join(desc_lines) if desc_lines else "Sem descrição."
 
             # Avalia se algum comando necessita de aprovação preventiva
@@ -348,7 +347,7 @@ class SOPManager:
                 or any(q_clean in tg.lower() for tg in s.tags)
             ]
 
-        summary_list = []
+        summary_list: List[Dict[str, Any]] = []
         for s in sops:
             summary_list.append({
                 "id": s.id,

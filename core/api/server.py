@@ -60,7 +60,8 @@ class JarvisServer:
 
     async def _run_callback(self, payload: dict):
         try:
-            await self.on_message_callback(payload)
+            if self.on_message_callback:
+                await self.on_message_callback(payload)
         except Exception:
             logger.exception(f"Erro processando evento do HUD: {payload.get('event')}")
 
