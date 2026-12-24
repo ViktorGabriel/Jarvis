@@ -2,15 +2,15 @@ import asyncio
 import logging
 import re
 import time
-from collections import deque
 from datetime import datetime
-from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
 from google import genai
 from google.genai import errors, types
 
 from core.brain import intents
+from core.brain.history import ConversationHistory
 from core.brain.prompts import JARVIS_SYSTEM_INSTRUCTION
 from core.brain.tools import TOOL_LABELS, NotDone, ToolSet
 from core.config import config
@@ -82,7 +82,7 @@ class GeminiBrain:
             telemetry=telemetry or TelemetryService(),
             files=files,
         )
-        self.history: Deque[Tuple[str, str]] = deque(maxlen=HISTORY_TURNS)
+        self.history = ConversationHistory(config.data_dir / "history.json")
         self._cooldown: Dict[str, float] = {}
 
         self.client: Optional[genai.Client] = None
@@ -150,10 +150,13 @@ class GeminiBrain:
     # ── Intenções ────────────────────────────────────────────────────────────
     async def process_user_intent(self, text: str) -> Dict[str, Any]:
         """Resolve um pedido por atalho local ou pelo Gemini."""
+        if intents.wants_history_cleared(text):
+            await asyncio.to_thread(self.history.clear)
+            return {"reply": "Histórico da conversa apagado, senhor."}
         reply = await intents.route(text, self.tools)
         if reply is None:
             reply = await self._ask_model(text)
-        self.history.append((text, reply))
+        await asyncio.to_thread(self.history.append, text, reply)
         return {"reply": reply}
 
     async def _ask_model(self, text: str) -> str:
@@ -171,9 +174,9 @@ class GeminiBrain:
             prompt = f"{text}\n\n[Conteúdo da área de transferência]\n{clip}"
 
         contents: List[Any] = []
-        for user_text, reply in self.history:
-            contents.append(types.Content(role="user", parts=[types.Part(text=user_text)]))
-            contents.append(types.Content(role="model", parts=[types.Part(text=reply)]))
+        for turn in self.history.recent(HISTORY_TURNS):
+            contents.append(types.Content(role="user", parts=[types.Part(text=turn.user)]))
+            contents.append(types.Content(role="model", parts=[types.Part(text=turn.reply)]))
         contents.append(types.Content(role="user", parts=[types.Part(text=prompt)]))
 
         gen_config = types.GenerateContentConfig(

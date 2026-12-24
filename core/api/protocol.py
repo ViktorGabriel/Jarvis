@@ -23,6 +23,7 @@ class EventType(str, Enum):
     SYSTEM_METRICS = "SYSTEM_METRICS"
     VOICE_STATUS = "VOICE_STATUS"
     NOTIFICATION = "NOTIFICATION"
+    HISTORY = "HISTORY"
 
     # HUD -> Servidor
     USER_INPUT = "USER_INPUT"

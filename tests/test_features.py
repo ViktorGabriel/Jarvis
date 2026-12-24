@@ -382,6 +382,89 @@ def test_reminder_shortcuts(text, expected):
     assert match_intent(text) == expected
 
 
+# ── Histórico da conversa ────────────────────────────────────────────────────
+def test_history_survives_a_restart_and_is_bounded(tmp_path):
+    from core.brain.history import ConversationHistory
+    path = tmp_path / "history.json"
+    history = ConversationHistory(path, keep=3)
+    for i in range(5):
+        history.append(f"pergunta {i}", f"resposta {i}")
+    reopened = ConversationHistory(path, keep=3)
+    assert [t.user for t in reopened.turns()] == ["pergunta 2", "pergunta 3", "pergunta 4"]
+    assert [t.user for t in reopened.recent(2)] == ["pergunta 3", "pergunta 4"]
+    reopened.clear()
+    assert ConversationHistory(path).turns() == []
+
+
+def test_corrupted_history_starts_empty(tmp_path):
+    from core.brain.history import ConversationHistory
+    (tmp_path / "h.json").write_text("[{\"user\": 1", encoding="utf-8")
+    assert ConversationHistory(tmp_path / "h.json").turns() == []
+
+
+def _brain(tmp_path, responses):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from core.brain.live_client import GeminiBrain
+    from core.obsidian.journal import JournalManager
+    from core.obsidian.rag import VaultRAG
+    from core.obsidian.vault_manager import ObsidianVaultManager
+    from core.system.focus_manager import FocusManager
+    vault = ObsidianVaultManager(tmp_path / "vault")
+    brain = GeminiBrain(vault=vault, journal=JournalManager(vault), rag=VaultRAG(vault),
+                        git=MagicMock(workspace_root=tmp_path), focus=FocusManager(),
+                        interceptor=MagicMock(), telemetry=MagicMock())
+    brain.client = MagicMock()
+    brain.client.models.generate_content.side_effect = [
+        SimpleNamespace(text=r, function_calls=[], candidates=[SimpleNamespace(content="t")]) for r in responses
+    ]
+    return brain
+
+
+def test_model_remembers_the_conversation_after_a_restart(tmp_path):
+    import asyncio
+    asyncio.run(_brain(tmp_path, ["Anotado."]).process_user_intent("meu projeto se chama Atlas"))
+    restarted = _brain(tmp_path, ["Atlas."])
+    asyncio.run(restarted.process_user_intent("como se chama meu projeto?"))
+    sent = restarted.client.models.generate_content.call_args.kwargs["contents"]
+    assert [c.parts[0].text for c in sent] == ["meu projeto se chama Atlas", "Anotado.", "como se chama meu projeto?"]
+
+
+def test_history_can_be_erased_by_voice(tmp_path):
+    import asyncio
+    from core.brain.intents import match_intent
+    brain = _brain(tmp_path, ["Anotado."])
+    asyncio.run(brain.process_user_intent("meu projeto se chama Atlas"))
+    assert match_intent("apaga o histórico da conversa") == ("clear_history", {})
+    assert match_intent("Jarvis, esquece a nossa conversa") == ("clear_history", {})
+    assert match_intent("apaga o histórico do navegador") is None
+    reply = asyncio.run(brain.process_user_intent("apaga o histórico"))["reply"]
+    assert reply == "Histórico da conversa apagado, senhor."
+    assert _brain(tmp_path, []).history.turns() == []
+
+
+def test_reopened_hud_receives_the_previous_conversation(tmp_path):
+    import asyncio
+    from core.api.protocol import EventType
+    from core.main import JarvisDaemon
+    brain = _brain(tmp_path, ["Anotado."])
+    asyncio.run(brain.process_user_intent("meu projeto se chama Atlas"))
+    sent = []
+
+    class Server:
+        async def send_to(self, ws, event, data):
+            sent.append((event, data))
+    daemon = JarvisDaemon.__new__(JarvisDaemon)
+    daemon.server, daemon.brain, daemon.speech_enabled = Server(), brain, True
+    daemon.voice_io = type("V", (), {"is_recording": False})()
+    daemon.interceptor = type("I", (), {"pending_tickets": {}})()
+    daemon.files = type("F", (), {"pending": {}})()
+    asyncio.run(daemon._sync_client(object()))
+    history = [d for e, d in sent if e == EventType.HISTORY][0]["messages"]
+    assert [(m["sender"], m["text"]) for m in history] == [("user", "meu projeto se chama Atlas"), ("jarvis", "Anotado.")]
+    assert all(m["id"] and m["time"] for m in history)
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

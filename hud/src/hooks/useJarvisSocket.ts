@@ -65,6 +65,10 @@ export function useJarvisSocket() {
         case 'NOTIFICATION':
           addMessage(newMessage(data.level, data.message));
           break;
+        case 'HISTORY':
+          // Conversa anterior: só preenche a tela vazia, para não embaralhar uma conversa em andamento
+          setMessages((prev) => (prev.length ? prev : (data.messages as Message[]).slice(-MAX_MESSAGES)));
+          break;
         case 'SYSTEM_METRICS':
           setHardware(data.hardware);
           setFocus(

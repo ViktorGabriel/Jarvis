@@ -298,8 +298,21 @@ _INBOX = re.compile(
 _TASK = re.compile(r"(?:tarefa|fazer|comprar|corrigir|implementar|ligar|enviar)\b", re.IGNORECASE)
 
 
+_CLEAR_HISTORY = re.compile(
+    r"^(?:(?:apagar?|apague|apaga|limpar?|limpe|limpa|zerar?|zere|zera) (?:o |a |meu |nosso )?"
+    r"(?:historico|conversa)(?: da conversa| das conversas| de conversa)?"
+    r"|(?:esquecer?|esqueca|esquece) (?:a |nossa |a nossa |essa |esta )?conversa)$"
+)
+
+
+def wants_history_cleared(text: str) -> bool:
+    return bool(_CLEAR_HISTORY.match(normalize(text)))
+
+
 def match_intent(text: str) -> Optional[Action]:
     """Ferramenta e argumentos correspondentes à frase, ou None se ela deve ir para o modelo."""
+    if wants_history_cleared(text):
+        return "clear_history", {}  # resolvido pelo cérebro, dono do histórico
     inbox = _INBOX.match(text.strip())
     if inbox:
         content = inbox[1].strip()

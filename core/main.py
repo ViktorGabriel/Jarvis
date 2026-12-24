@@ -267,6 +267,7 @@ class JarvisDaemon:
     async def _sync_client(self, ws: Any):
         """Um HUD recém-aberto precisa ver o que já estava pendente."""
         await self.server.send_to(ws, EventType.VOICE_STATUS, self._voice_status())
+        await self.server.send_to(ws, EventType.HISTORY, {"messages": self.brain.history.as_messages()})
         for ticket in list(self.interceptor.pending_tickets.values()):
             await self.server.send_to(ws, EventType.SAFETY_APPROVAL_REQUEST, ticket.to_event())
         for entry in list(self.files.pending.values()):
