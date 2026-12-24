@@ -46,6 +46,9 @@ class JarvisConfig(BaseModel):
     speech_voice: str = Field(default_factory=lambda: _env("SPEECH_VOICE", "Daniel"))
     # "off" desliga a exigência da palavra de ativação
     wake_word: str = Field(default_factory=lambda: _env("WAKE_WORD", "jarvis").lower())
+    # Pré-filtro offline da palavra de ativação; sem o modelo baixado, tudo segue para o Gemini
+    local_wake_word: bool = Field(default_factory=lambda: _env_bool("LOCAL_WAKE_WORD", True))
+    vosk_model_path: Path = Field(default_factory=lambda: Path(_env("VOSK_MODEL_PATH", str(BASE_DIR / "models" / "vosk-model-small-pt-0.3"))))
     sample_rate: int = Field(default=16000)
 
     # Dados do Jarvis (lembretes, histórico, caches), fora do git

@@ -18,6 +18,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.config import config
 from core.api.streaming import ReplyStreamer
+from core.brain.wake_word import load_filter
 from core.api.protocol import AgentState, EventType
 from core.api.server import JarvisServer
 from core.brain.intents import normalize
@@ -107,6 +108,7 @@ class JarvisDaemon:
         )
 
         self.voice_io = VoiceIO(sample_rate=config.sample_rate, voice_name=config.speech_voice)
+        self.wake_filter = load_filter(config.vosk_model_path, config.wake_word) if config.local_wake_word else None
         self.voice_io.set_volume_listener(self._on_audio_volume)
         self.voice_io.set_phrase_listener(self._on_speech_phrase)
         self.speech_enabled = config.speech_enabled
@@ -145,6 +147,11 @@ class JarvisDaemon:
     async def _process_speech(self, wav_bytes: bytes):
         """Transcreve uma frase e decide se ela era para o assistente."""
         in_follow_up = time.time() < self._follow_up_until
+        wake_filter = getattr(self, "wake_filter", None)
+        expecting_anything = in_follow_up or self.interceptor.pending_tickets or self.brain.tools.dictation.active
+        if wake_filter and not expecting_anything:
+            if not await asyncio.to_thread(wake_filter.might_contain, wav_bytes):
+                return  # sem "Jarvis": nem sai do computador
         if self.server.state == AgentState.IDLE:
             await self.server.update_state(AgentState.LISTENING, "Transcrevendo")
         try:

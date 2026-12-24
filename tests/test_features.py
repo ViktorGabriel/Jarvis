@@ -1427,6 +1427,100 @@ def test_quiet_voice_is_heard_after_calibrating_a_silent_room():
     assert voice._is_speaking_active
 
 
+# ── Palavra de ativação local (Vosk) ─────────────────────────────────────────
+# Transcrições reais do vosk-model-small-pt-0.3 para frases ditas pelas vozes Daniel e Maria
+@pytest.mark.parametrize("heard", [
+    "aves", "árvores", "já abril navegadores", "o que já diz como está o clima",
+    "aves me lembra de ligar para daqui a vinte minutos", "toca uma música já árvores",
+    "bom dia já vi", "tocar uma música já vi", "jarvis abre o spotify",
+])
+def test_phrases_with_jarvis_go_on_to_the_model(heard):
+    from core.brain.wake_word import might_be_wake
+    assert might_be_wake(heard, "jarvis")
+
+
+@pytest.mark.parametrize("heard", [
+    "hoje o jogo do atlético foi muito bom", "eu acho que vai chover mais tarde",
+    "abril foi um mês ocorrido no trabalho", "liga para a minha mãe quando puder",
+])
+def test_clear_phrases_without_jarvis_stay_on_the_computer(heard):
+    from core.brain.wake_word import might_be_wake
+    assert not might_be_wake(heard, "jarvis")
+
+
+def test_doubtful_phrases_are_not_dropped():
+    from core.brain.wake_word import might_be_wake
+    assert might_be_wake("", "jarvis")                          # o Vosk não entendeu nada
+    assert might_be_wake("vamos lá", "jarvis")                  # curta demais para ter certeza
+    assert might_be_wake("ei sexta abre o navegador", "sexta")  # outra palavra de ativação
+    assert not might_be_wake("hoje o jogo foi muito bom", "sexta")
+
+
+def test_missing_vosk_model_keeps_the_old_behaviour(tmp_path):
+    from core.brain.wake_word import load_filter
+    assert load_filter(tmp_path / "nao-existe", "jarvis") is None
+    assert load_filter(tmp_path, "off") is None
+
+
+def _speech_daemon(tmp_path, wake_filter, follow_up=False):
+    import asyncio
+    import time
+    from core.api.protocol import AgentState
+    from core.main import JarvisDaemon
+    brain = _brain(tmp_path, [])
+    transcribed = []
+
+    async def transcribe(wav):
+        transcribed.append(wav)
+        return ""
+    brain.transcribe_audio = transcribe
+
+    class Server:
+        state = AgentState.IDLE
+        async def update_state(self, state, detail=""):
+            self.state = state
+        async def broadcast(self, event, data):
+            pass
+    daemon = JarvisDaemon.__new__(JarvisDaemon)
+    daemon.server, daemon.brain, daemon.wake_filter = Server(), brain, wake_filter
+    daemon._follow_up_until = time.time() + 10 if follow_up else 0
+    daemon.interceptor = type("I", (), {"pending_tickets": {}})()
+    asyncio.run(daemon._process_speech(b"wav"))
+    return transcribed
+
+
+def test_phrases_dropped_locally_never_reach_the_model(tmp_path):
+    no_wake = type("F", (), {"might_contain": lambda self, wav: False})()
+    assert _speech_daemon(tmp_path, no_wake) == []
+    assert _speech_daemon(tmp_path / "b", no_wake, follow_up=True) == [b"wav"]   # na conversa contínua, tudo vale
+    assert _speech_daemon(tmp_path / "c", None) == [b"wav"]                      # sem Vosk, como antes
+
+
+VOSK_MODEL = __import__("pathlib").Path(__file__).resolve().parent.parent / "models" / "vosk-model-small-pt-0.3"
+
+
+@pytest.mark.skipif(not VOSK_MODEL.is_dir() or __import__("sys").platform != "win32",
+                    reason="precisa do modelo Vosk baixado e da voz do Windows")
+def test_real_vosk_filter_with_windows_voice(tmp_path):
+    import comtypes.client
+    from core.brain.wake_word import load_filter
+    voice = comtypes.client.CreateObject("SAPI.SpVoice")
+    fmt = comtypes.client.CreateObject("SAPI.SpAudioFormat")
+    fmt.Type = 18  # 16 kHz, 16 bits, mono
+    wavs = {}
+    for name, text in {"com": "Jarvis, qual a cotação do dólar hoje?",
+                       "sem": "Hoje o jogo do Atlético foi muito bom."}.items():
+        stream = comtypes.client.CreateObject("SAPI.SpFileStream")
+        stream.Format = fmt
+        stream.Open(str(tmp_path / f"{name}.wav"), 3)
+        voice.AudioOutputStream = stream
+        voice.Speak(text)
+        stream.Close()
+        wavs[name] = (tmp_path / f"{name}.wav").read_bytes()
+    wake = load_filter(VOSK_MODEL, "jarvis")
+    assert wake.might_contain(wavs["com"]) and not wake.might_contain(wavs["sem"])
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

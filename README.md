@@ -80,6 +80,7 @@ O clima vem do [Open-Meteo](https://open-meteo.com/). A pesquisa usa os feeds do
 | `SPEECH_ENABLED` | `1` | Respostas em voz alta ao abrir |
 | `SPEECH_VOICE` | `Daniel` | Parte do nome de uma voz instalada no Windows |
 | `WAKE_WORD` | `jarvis` | Palavra de ativação; `off` atende a qualquer frase |
+| `LOCAL_WAKE_WORD` | `on` | Pré-filtro offline com Vosk: frases claramente sem a palavra de ativação não vão ao Gemini. Precisa do modelo em `models/vosk-model-small-pt-0.3` ([download](https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip), 31 MB) |
 | `SPEECH_THRESHOLD` | automático | Volume (0-100) que conta como fala; vazio calibra pelo ruído da sala |
 | `HOME_CITY` | | Cidade do clima quando a pergunta não diz qual, como `Contagem, MG` |
 | `GOOGLE_CALENDAR_ICS_URL` | | Endereço secreto iCal do Google Agenda, para "o que eu tenho hoje?" (só leitura) |
