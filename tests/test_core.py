@@ -377,7 +377,7 @@ def test_docker_manager_is_running_and_inspect_daemon_down(monkeypatch):
 
     is_up, msg = mgr.is_docker_running()
     assert is_up is False
-    assert "nao esta em execucao" in msg
+    assert "não está em execução" in msg
 
     res = mgr.inspect_services()
     assert res["success"] is False
@@ -501,7 +501,7 @@ def test_docker_destructive_operation_governance_block(monkeypatch):
     rej_res = asyncio.run(run_rejected())
     assert rej_res["success"] is False
     assert rej_res["approved"] is False
-    assert "cancelada pelo usuario" in rej_res["reply"]
+    assert "cancelada pelo usuário" in rej_res["reply"]
 
     # Caso 2: Usuário autoriza a operação no HUD
     monkeypatch.setattr(mgr, "_run_cmd", lambda cmd, cwd=None, timeout=30: (0, "Pruned", ""))
@@ -520,7 +520,7 @@ def test_docker_destructive_operation_governance_block(monkeypatch):
     app_res = asyncio.run(run_approved())
     assert app_res["success"] is True
     assert app_res["approved"] is True
-    assert "concluida com sucesso" in app_res["reply"]
+    assert "concluída com sucesso" in app_res["reply"]
 
 
 def test_sop_parser_frontmatter_and_steps():

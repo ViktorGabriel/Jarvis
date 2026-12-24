@@ -1765,6 +1765,37 @@ def test_daemon_applies_settings_from_the_hud(tmp_path, monkeypatch):
     assert settings_event["values"]["home_city"] == "Betim" and settings_event["errors"] == []
 
 
+# ── Docker ───────────────────────────────────────────────────────────────────
+UNACCENTED = re.compile(
+    r"\b(nao|esta|execucao|operacao|servicos?|acao|atencao|invalida|ja|aprovacao|governanca|modulo|"
+    r"usuario|latencia|apos|autorizacao|forcara|exclusao|sera|voce)\b", re.IGNORECASE)
+
+
+def test_docker_replies_are_written_in_proper_portuguese():
+    """A voz lê "nao" e "esta" errado: as respostas faladas precisam dos acentos."""
+    import ast
+    source = (ROOT / "core/engineering/docker_manager.py").read_text(encoding="utf-8")
+    texts = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values, strict=True):
+                if isinstance(key, ast.Constant) and key.value in ("reply", "error", "description", "reason"):
+                    texts.append(ast.unparse(value))
+        elif isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "reply" for t in node.targets):
+            texts.append(ast.unparse(node.value))
+    assert texts
+    wrong = [t for t in texts if UNACCENTED.search(t)]
+    assert not wrong, wrong
+
+
+def test_docker_off_is_reported_with_what_to_do(monkeypatch):
+    from core.engineering.docker_manager import DockerManager
+    manager = DockerManager()
+    monkeypatch.setattr(manager, "_run_cmd", lambda *a, **k: (1, "", "failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine"))
+    reply = manager.inspect_services()["reply"]
+    assert reply.startswith("O Docker está desligado no momento, senhor.")
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig
