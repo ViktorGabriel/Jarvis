@@ -222,6 +222,62 @@ def test_power_shortcuts(text, expected):
     assert match_intent(text) == expected
 
 
+# ── Arquivos do usuário ──────────────────────────────────────────────────────
+@pytest.fixture
+def user_folders(monkeypatch, tmp_path):
+    import os
+    import time
+    from core.system import file_finder
+    downloads, documents = tmp_path / "Downloads", tmp_path / "Documents"
+    old = time.time() - 30 * 86400
+    files = {
+        downloads / "Contrato de Aluguel 2026.pdf": None,
+        downloads / "contrato_antigo.pdf": old,
+        documents / "Trabalho" / "Relatório Final.docx": None,
+        documents / "node_modules" / "contrato.js": None,     # pasta ignorada
+        documents / ".git" / "contrato.txt": None,            # pasta oculta
+        downloads / "instalador-contrato.exe": time.time() - 86400,
+    }
+    for path, mtime in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+        if mtime:
+            os.utime(path, (mtime, mtime))
+    monkeypatch.setattr(file_finder, "search_roots", lambda: [downloads, documents])
+    return tmp_path
+
+
+def test_files_are_found_by_words_in_the_name(user_folders):
+    from core.system.file_finder import find_files
+    names = [p.name for p in find_files("contrato")]
+    assert names[0] == "Contrato de Aluguel 2026.pdf"        # mais recente primeiro
+    assert "contrato_antigo.pdf" in names
+    assert "contrato.js" not in names and "contrato.txt" not in names
+    assert [p.name for p in find_files("relatorio final")] == ["Relatório Final.docx"]
+
+
+def test_files_can_be_filtered_by_age_and_type(user_folders):
+    from core.system.file_finder import find_files
+    assert "contrato_antigo.pdf" not in [p.name for p in find_files("contrato", days=7)]
+    assert [p.name for p in find_files("contrato", extension="exe")] == ["instalador-contrato.exe"]
+
+
+def test_find_files_tool_lists_paths_and_dates(user_folders):
+    reply = _tools().find_files("contrato aluguel")
+    assert "Contrato de Aluguel 2026.pdf" in reply and str(user_folders / "Downloads") in reply
+    assert "Nenhum arquivo" in _tools().find_files("planilha inexistente")
+
+
+def test_found_files_open_but_programs_never_run(user_folders, isolated_machine):
+    doc = user_folders / "Downloads" / "Contrato de Aluguel 2026.pdf"
+    assert _tools().open_file(str(doc)) == "Abrindo Contrato de Aluguel 2026.pdf, senhor."
+    assert isolated_machine[-1] == ("open", str(doc))
+    count = len(isolated_machine)
+    assert "não abro programas" in _tools().open_file(str(user_folders / "Downloads" / "instalador-contrato.exe"))
+    assert "fora das pastas" in _tools().open_file(r"C:\Windows\System32\drivers\etc\hosts")
+    assert len(isolated_machine) == count
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

@@ -6,12 +6,14 @@ escreva-as para ele. Todo método devolve um texto com o resultado real da açã
 import asyncio
 import inspect
 import logging
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote
 
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
-from core.system import installed_apps, power, weather
+from core.system import file_finder, installed_apps, power, weather
 from core.system import web_search as web
 from core.system.app_launcher import AppLauncher
 from core.system.audio_controller import AudioFeedback
@@ -32,6 +34,8 @@ TOOL_LABELS = {
     "computer_power": "Controlando o computador",
     "set_brightness": "Ajustando o brilho",
     "deep_work": "Atualizando a sessão de foco",
+    "find_files": "Procurando arquivos",
+    "open_file": "Abrindo arquivo",
     "get_clipboard_content": "Lendo a área de transferência",
     "set_clipboard_content": "Copiando para a área de transferência",
     "capture_to_inbox": "Anotando na Inbox do Obsidian",
@@ -291,6 +295,36 @@ class ToolSet:
         if not done:
             return "Não consigo ajustar o brilho desta tela, senhor. Monitores externos só mudam pelos botões do monitor."
         return f"Brilho em {value}%, senhor."
+
+    def find_files(self, query: str, days: int = 0, extension: str = "") -> str:
+        """Procura arquivos do usuário pelo nome na Área de Trabalho, Downloads e Documentos.
+
+        Args:
+            query: Palavras do nome do arquivo, como 'contrato aluguel'.
+            days: Só arquivos alterados nos últimos N dias. 0 para qualquer data.
+            extension: Só este tipo, como 'pdf' ou 'docx'. Vazio para qualquer tipo.
+        """
+        files = file_finder.find_files(query, int(days or 0), extension)
+        if not files:
+            return f"Nenhum arquivo com '{query}' no nome nas pastas pessoais, senhor."
+        lines = [f"- {p.name} ({datetime.fromtimestamp(p.stat().st_mtime):%d/%m/%Y}) em {p.parent}" for p in files]
+        return "Encontrei:\n" + "\n".join(lines)
+
+    def open_file(self, path: str) -> str:
+        """Abre um arquivo encontrado por find_files no programa padrão dele. Nunca executa programas.
+
+        Args:
+            path: Caminho completo do arquivo.
+        """
+        target = Path(path)
+        problem = file_finder.can_open(target)
+        if problem == "executável":
+            return NotDone("Por segurança, não abro programas nem scripts, senhor. Só documentos, imagens e mídia.")
+        if problem:
+            return NotDone(f"Não posso abrir esse arquivo, senhor: {problem}.")
+        result = AppLauncher._open(str(target), target.name)
+        return f"Abrindo {target.name}, senhor." if result["success"] else NotDone(
+            f"Não consegui abrir {target.name}: {result.get('error')}.")
 
     def get_system_telemetry(self, metric: str = "summary") -> str:
         """Lê o uso atual de hardware do computador.
