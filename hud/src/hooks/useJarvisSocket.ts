@@ -11,6 +11,7 @@ import type {
   VoiceStatus,
 } from '../types';
 import { upsertMessage } from '../lib/messages';
+import { desktopNotification } from '../lib/notifications';
 
 const RECONNECT_MS = 2000;
 const MAX_MESSAGES = 300;
@@ -125,6 +126,8 @@ export function useJarvisSocket() {
         if (closed) return;
         const { event, data } = JSON.parse(raw);
         handleEvent(event, data);
+        const note = desktopNotification(event, data);
+        if (note) window.jarvisElectron?.notify(note.title, note.body);
       };
       socket.onclose = () => {
         if (closed) return;

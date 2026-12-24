@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, session } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, globalShortcut, ipcMain, session } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
@@ -143,6 +143,9 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', showWindow);
 
+  // Sem isto o Windows não mostra as notificações do app
+  app.setAppUserModelId('com.jarvis.hud');
+
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -169,4 +172,11 @@ ipcMain.on('window-attention', () => {
   mainWindow.showInactive();
   mainWindow.moveTop();
   mainWindow.flashFrame(true);
+});
+// Lembretes e pedidos de autorização com a janela escondida ou atrás de outras
+ipcMain.on('notify', (_event, title, body) => {
+  if (!Notification.isSupported() || mainWindow?.isFocused()) return;
+  const notification = new Notification({ title: String(title).slice(0, 120), body: String(body).slice(0, 300), icon: ICON });
+  notification.on('click', showWindow);
+  notification.show();
 });
