@@ -7,6 +7,7 @@ import asyncio
 import inspect
 import logging
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import quote
 
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
@@ -25,6 +26,7 @@ TOOL_LABELS = {
     "open_website": "Abrindo site",
     "get_weather": "Consultando o clima",
     "web_search": "Pesquisando na web",
+    "play_music": "Procurando no Spotify",
     "media_control": "Controlando a música",
     "volume": "Ajustando o volume",
     "deep_work": "Atualizando a sessão de foco",
@@ -163,6 +165,20 @@ class ToolSet:
             query: Termos da busca, em português, como se digitados no Google.
         """
         return _outcome(web.search(query))
+
+    def play_music(self, query: str) -> str:
+        """Procura uma música, artista, álbum ou playlist no Spotify e abre o resultado.
+
+        Args:
+            query: O que tocar, como 'Tempo Perdido' ou 'Legião Urbana'.
+        """
+        query = query.strip()
+        if not query:
+            return "O que devo tocar, senhor?"
+        result = AppLauncher._open(f"spotify:search:{quote(query)}", "Spotify")
+        if not result["success"]:
+            return f"Não consegui abrir o Spotify, senhor: {result.get('error', 'erro desconhecido')}."
+        return f"Abri a busca por {query} no Spotify, senhor."
 
     def media_control(self, action: str) -> str:
         """Controla a reprodução de música.

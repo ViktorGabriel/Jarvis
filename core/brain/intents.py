@@ -198,6 +198,25 @@ def _weather(command: str) -> Optional[Action]:
     return "get_weather", {"city": city, "days_ahead": days}
 
 
+# Música pelo nome: "toca Legião Urbana", "coloca Coldplay no Spotify".
+# "coloca"/"bota" são genéricos demais: só valem com "música" ou "no spotify".
+_MUSIC = re.compile(
+    r"^(?:(?P<play>tocar?|toque|toca)|(?P<put>colocar?|coloque|coloca|botar?|bote|bota)) "
+    r"(?:(?:[oa]|uma|um|umas|uns) )?(?P<kind>(?:musicas?|cancao|album|disco|playlist)(?: d[eoa]s?)? )?"
+    r"(?P<query>.+?)(?P<where> no spotify)?$"
+)
+_NOT_MUSIC = re.compile(r"\b(?:volume|som|inbox|nota|arquivo|alarme|lembrete|timer)\b")
+
+
+def _music(command: str) -> Optional[Action]:
+    match = _MUSIC.match(command)
+    if not match or _NOT_MUSIC.search(match["query"]):
+        return None
+    if match["put"] and not (match["kind"] or match["where"]):
+        return None
+    return "play_music", {"query": match["query"].strip()}
+
+
 _MIC_CHECK = re.compile(
     r"^(?:alo|testando|teste de (?:microfone|audio|som)"
     r"|(?:(?:voce|vc) )?(?:(?:esta|ta|consegue) )?me (?:ouve|ouvindo|ouvir|escuta|escutando|escutar))$"
@@ -225,7 +244,7 @@ def match_intent(text: str) -> Optional[Action]:
         found = action(match) if match else None
         if found:
             return found
-    return _weather(command) or _website(text)
+    return _weather(command) or _music(command) or _website(text)
 
 
 async def route(text: str, tools: Any) -> Optional[str]:

@@ -104,6 +104,38 @@ def test_windows_tools_open_without_the_model(text, name):
     assert match_intent(text) == ("open_app", {"name": name})
 
 
+# ── Spotify ──────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("text, query", [
+    ("toca Legião Urbana", "legiao urbana"),
+    ("Jarvis, toque a música Tempo Perdido", "tempo perdido"),
+    ("coloca Coldplay no Spotify", "coldplay"),
+    ("bota uma música do Djavan", "djavan"),
+    ("tocar o álbum Acústico MTV", "acustico mtv"),
+])
+def test_songs_are_searched_on_spotify_without_the_model(text, query):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == ("play_music", {"query": query})
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("tocar música", ("media_control", {"action": "play"})),
+    ("toca o spotify", ("media_control", {"action": "play"})),
+    ("coloca o volume em 30", ("volume", {"action": "set", "percent": 30})),
+    ("bota o volume no máximo", None),
+    ("coloca isso na inbox", None),
+])
+def test_play_commands_that_are_not_searches(text, expected):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == expected
+
+
+def test_music_search_opens_spotify(isolated_machine):
+    from core.brain.tools import ToolSet
+    reply = ToolSet.__new__(ToolSet).play_music("Tempo Perdido")
+    assert isolated_machine[-1] == ("open", "spotify:search:Tempo%20Perdido")
+    assert reply == "Abri a busca por Tempo Perdido no Spotify, senhor."
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig
