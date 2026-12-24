@@ -842,6 +842,75 @@ def test_agenda_shortcuts(text, expected):
     assert match_intent(text) == expected
 
 
+# ── Ver a tela ───────────────────────────────────────────────────────────────
+def test_screen_pixels_become_a_valid_png():
+    import struct
+    import zlib
+    import numpy as np
+    from core.system.screen import to_png
+    bgra = np.zeros((2, 3, 4), dtype=np.uint8)
+    bgra[0, 0] = (255, 0, 0, 255)     # azul em BGRA
+    png = to_png(bgra)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", png[16:24])
+    assert (width, height) == (3, 2)
+    idat = png[png.index(b"IDAT") + 4:png.index(b"IEND") - 8]
+    rows = zlib.decompress(idat)
+    assert len(rows) == 2 * (1 + 3 * 3) and rows[1:4] == bytes((0, 0, 255))  # vira RGB
+
+
+def test_looking_at_the_screen_sends_the_capture_to_the_model(monkeypatch):
+    import asyncio
+    from core.system import screen
+    monkeypatch.setattr(screen, "capture_png", lambda: b"PNG-FALSO")
+    asked = []
+
+    async def vision(png, question):
+        asked.append((png, question))
+        return "Vejo o VS Code com um erro de importação na linha 12."
+    tools = _tools()
+    tools.vision = vision
+    assert asyncio.run(tools.look_at_screen("que erro é esse?")) == "Vejo o VS Code com um erro de importação na linha 12."
+    assert asked == [(b"PNG-FALSO", "que erro é esse?")]
+
+
+def test_looking_at_the_screen_reports_capture_failures(monkeypatch):
+    import asyncio
+    from core.system import screen
+    monkeypatch.setattr(screen, "capture_png", lambda: (_ for _ in ()).throw(OSError("sem tela")))
+    tools = _tools()
+    tools.vision = None
+    assert "preciso do Gemini" in asyncio.run(tools.look_at_screen())
+    tools.vision = lambda png, q: None
+    assert "Não consegui capturar a tela" in asyncio.run(tools.look_at_screen())
+
+
+def test_brain_answers_about_the_screen_with_the_image(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from core.system import screen
+    monkeypatch.setattr(screen, "capture_png", lambda: b"\x89PNG-imagem")
+    brain = _brain(tmp_path, ["Uma planilha de custos aberta no Excel."])
+    brain.client.models.generate_content.side_effect = None
+    brain.client.models.generate_content.return_value = SimpleNamespace(
+        text="Uma planilha de custos aberta no Excel.", function_calls=[], candidates=[SimpleNamespace(content="t")])
+    reply = asyncio.run(brain.process_user_intent("o que tem na minha tela?"))["reply"]
+    assert reply == "Uma planilha de custos aberta no Excel."
+    sent = brain.client.models.generate_content.call_args.kwargs["contents"]
+    assert sent[0].inline_data.data == b"\x89PNG-imagem" and sent[0].inline_data.mime_type == "image/png"
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("o que tem na minha tela?", ("look_at_screen", {"question": ""})),
+    ("Jarvis, olha a minha tela", ("look_at_screen", {"question": ""})),
+    ("o que você vê na tela", ("look_at_screen", {"question": ""})),
+    ("lê o que está na tela", ("look_at_screen", {"question": "leia o texto que aparece"})),
+])
+def test_screen_shortcuts(text, expected):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == expected
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

@@ -14,7 +14,7 @@ from urllib.parse import quote
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
 from core.obsidian.memory import LongTermMemory
-from core.system import agenda, file_finder, installed_apps, power, quotes, reminders, weather
+from core.system import agenda, file_finder, installed_apps, power, quotes, reminders, screen, weather
 from core.system.reminders import ReminderStore
 from core.system import web_search as web
 from core.system.app_launcher import AppLauncher
@@ -32,6 +32,7 @@ TOOL_LABELS = {
     "web_search": "Pesquisando na web",
     "get_exchange_rate": "Consultando a cotação",
     "get_agenda": "Lendo a agenda",
+    "look_at_screen": "Olhando a tela",
     "create_calendar_event": "Preparando o evento",
     "play_music": "Procurando no Spotify",
     "media_control": "Controlando a música",
@@ -97,6 +98,8 @@ class ToolSet:
         self.files = files
         self.reminders = ReminderStore(config.data_dir / "reminders.json")
         self.memory = LongTermMemory(vault)
+        # O cérebro liga aqui a visão do Gemini: (png, pergunta) -> descrição
+        self.vision = None
 
     def functions(self) -> List[Callable]:
         return [getattr(self, name) for name in TOOL_LABELS]
@@ -175,6 +178,21 @@ class ToolSet:
         if not city:
             return "De qual cidade, senhor?"
         return weather.report(city, int(days_ahead))
+
+    async def look_at_screen(self, question: str = "") -> str:
+        """Captura a tela do usuário e descreve o que aparece. Use só quando ele pedir para olhar a tela ou perguntar sobre algo que está nela.
+
+        Args:
+            question: O que ele quer saber sobre a tela, ou vazio para uma descrição geral.
+        """
+        vision = getattr(self, "vision", None)
+        if not vision:
+            return "Para ver a tela eu preciso do Gemini, senhor. Configure GEMINI_API_KEY no arquivo .env."
+        try:
+            png = await asyncio.to_thread(screen.capture_png)
+        except OSError as e:
+            return f"Não consegui capturar a tela, senhor: {e}"
+        return await vision(png, question.strip())
 
     def get_agenda(self, days_ahead: int = 0) -> str:
         """Compromissos do Google Agenda do usuário em um dia.

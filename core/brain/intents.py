@@ -198,6 +198,22 @@ _NOT_CITIES = {
 }
 
 
+_SCREEN_LOOK = re.compile(
+    r"^(?:o que (?:tem|ha|aparece|esta aparecendo) n[ao] (?:minha )?tela"
+    r"|(?:olha|olhe|veja|ve|da uma olhada n)a? (?:a )?(?:minha )?tela"
+    r"|o que (?:voce )?(?:ve|esta vendo) n[ao] (?:minha )?tela)$"
+)
+_SCREEN_READ = re.compile(r"^(?:le|leia|ler) o que (?:esta|tem|aparece) n[ao] (?:minha )?tela$")
+
+
+def _screen(command: str) -> Optional[Action]:
+    if _SCREEN_LOOK.match(command):
+        return "look_at_screen", {"question": ""}
+    if _SCREEN_READ.match(command):
+        return "look_at_screen", {"question": "leia o texto que aparece"}
+    return None
+
+
 _AGENDA_DAY = r"(hoje|amanha|depois de amanha)"
 _AGENDA_RULES = [
     re.compile(rf"^(?:qual (?:e )?)?(?:a )?(?:minha )?agenda (?:de |pra |para )?{_AGENDA_DAY}$"),
@@ -382,7 +398,8 @@ def match_intent(text: str) -> Optional[Action]:
         found = action(match) if match else None
         if found:
             return found
-    return (_reminder(command) or _memory(text) or _agenda(command) or _weather(command) or _quote(command)
+    return (_reminder(command) or _memory(text) or _agenda(command) or _screen(command) or _weather(command)
+            or _quote(command)
             or _music(command) or _website(text))
 
 
