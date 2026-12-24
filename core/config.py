@@ -18,6 +18,12 @@ def _env_list(name: str, default: str) -> List[str]:
     return [item.strip() for item in _env(name, default).split(",") if item.strip()]
 
 
+def _env_optional(name: str, default: str) -> str:
+    """Valor que pode ser desligado com "off" (em branco vale o padrão, como nas outras variáveis)."""
+    value = _env(name, default)
+    return "" if value.lower() in ("", "off") else value
+
+
 def _env_bool(name: str, default: bool) -> bool:
     return _env(name, "1" if default else "0").lower() in ("1", "true", "yes", "sim", "on")
 
@@ -31,6 +37,8 @@ class JarvisConfig(BaseModel):
         "GEMINI_FALLBACK_MODELS",
         "gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3.5-flash,gemini-flash-latest",
     ))
+    # Pedidos complexos (planejar, analisar, escrever textos) vão antes para este; off desliga
+    gemini_complex_model: str = Field(default_factory=lambda: _env_optional("GEMINI_COMPLEX_MODEL", "gemini-3.6-flash"))
     gemini_timeout_s: int = Field(default_factory=lambda: int(_env("GEMINI_TIMEOUT", "25")))
     ws_host: str = Field(default_factory=lambda: _env("WS_HOST", "127.0.0.1"))
     ws_port: int = Field(default_factory=lambda: int(_env("WS_PORT", "8765")))

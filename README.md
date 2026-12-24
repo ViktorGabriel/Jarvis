@@ -76,6 +76,7 @@ Cidade padrão, palavra de ativação, pré-filtro local, voz e agenda também m
 | `GEMINI_API_KEY` | | Chave do Google AI Studio. Sem ela, só os atalhos locais funcionam |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Modelo principal; se falhar, os de reserva são tentados |
 | `GEMINI_FALLBACK_MODELS` | 4 modelos Flash | Modelos de reserva, separados por vírgula, na ordem de tentativa |
+| `GEMINI_COMPLEX_MODEL` | `gemini-3.6-flash` | Usado antes nos pedidos complexos (planejar, analisar, comparar, escrever textos, pedidos longos). Leva uns 10 s; fora do ar ou lento, o principal responde. `off` desliga |
 | `GEMINI_TIMEOUT` | `25` | Limite em segundos por chamada |
 | `OBSIDIAN_VAULT_PATH` | `./vault` | Pasta do seu cofre |
 | `MIC_ENABLED` | `1` | Microfone ligado ao abrir |

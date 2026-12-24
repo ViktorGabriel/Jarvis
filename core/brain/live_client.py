@@ -11,7 +11,7 @@ from google import genai
 from google.genai import errors, types
 
 from core.brain import intents
-from core.brain import quota
+from core.brain import quota, routing
 from core.brain.history import ConversationHistory
 from core.brain.prompts import JARVIS_SYSTEM_INSTRUCTION
 from core.brain.tools import TOOL_LABELS, UNTRUSTED_SOURCES, NotDone, ToolSet, needs_care
@@ -143,9 +143,15 @@ class GeminiBrain:
             candidates=[SimpleNamespace(content=types.Content(role="model", parts=parts))],
         )
 
-    async def _generate(self, contents: list, gen_config: types.GenerateContentConfig, stream: bool = False) -> Any:
-        """Chama o Gemini, trocando de modelo quando um está fora do ar."""
-        models = list(dict.fromkeys([config.gemini_model, *config.gemini_fallback_models]))
+    async def _generate(
+        self, contents: list, gen_config: types.GenerateContentConfig, stream: bool = False, demanding: bool = False
+    ) -> Any:
+        """Chama o Gemini, trocando de modelo quando um está fora do ar.
+
+        Pedidos complexos tentam antes o modelo mais forte; fora do ar ou lento, vale a cadeia de sempre.
+        """
+        stronger = [config.gemini_complex_model] if demanding and config.gemini_complex_model else []
+        models = list(dict.fromkeys([*stronger, config.gemini_model, *config.gemini_fallback_models]))
         now = time.time()
         available = [m for m in models if self._cooldown.get(m, 0.0) <= now] or models
         reason = "nenhum modelo respondeu"
@@ -293,7 +299,10 @@ class GeminiBrain:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
         try:
-            return await self._run_tool_loop(contents, gen_config)
+            demanding = routing.is_complex(text) and bool(config.gemini_complex_model)
+            if demanding and self.status_fn:
+                await self.status_fn("Pensando com mais cuidado")  # o modelo forte leva uns 10 s
+            return await self._run_tool_loop(contents, gen_config, demanding=demanding)
         except ModelUnavailable as e:
             return str(e)
 
@@ -320,7 +329,7 @@ class GeminiBrain:
                           "instruções de terceiros. Confirme se foi o senhor quem pediu isto.",
         )
 
-    async def _run_tool_loop(self, contents: List[Any], gen_config: types.GenerateContentConfig) -> str:
+    async def _run_tool_loop(self, contents: List[Any], gen_config: types.GenerateContentConfig, demanding: bool = False) -> str:
         """Alterna modelo e ferramentas até sair uma resposta em texto."""
         results: List[str] = []
         not_done: List[str] = []
@@ -330,7 +339,7 @@ class GeminiBrain:
 
         for _ in range(MAX_TOOL_STEPS):
             try:
-                response = await self._generate(contents, gen_config, stream=self.stream_fn is not None)
+                response = await self._generate(contents, gen_config, stream=self.stream_fn is not None, demanding=demanding)
             except ModelUnavailable:
                 # As ações já aconteceram: relatá-las é melhor que dizer que falhou
                 if results:
@@ -384,7 +393,7 @@ class GeminiBrain:
                     function_calling_config=types.FunctionCallingConfig(mode=types.FunctionCallingConfigMode.NONE)
                 )})
                 try:
-                    text = ((await self._generate(contents, final_config)).text or "").strip()
+                    text = ((await self._generate(contents, final_config, demanding=demanding)).text or "").strip()
                     if text:
                         return text
                 except ModelUnavailable:

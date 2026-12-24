@@ -1898,6 +1898,93 @@ def test_hud_workspace_buttons_match_the_profiles():
         assert match and match[0] == "activate_workspace", command
 
 
+# ── Modelo mais forte só para pedidos complexos ──────────────────────────────
+@pytest.mark.parametrize("text", [
+    "Me ajude a planejar o dia de hoje",
+    "Jarvis, analise o que mudou no projeto e me diga os riscos",
+    "compare o React com o Vue para o meu projeto",
+    "escreva um e-mail para o cliente explicando o atraso",
+    "me explica passo a passo como configurar o Docker",
+    "faça uma revisão do código do módulo de agenda",
+    "quais os prós e contras de usar SQLite aqui?",
+    "preciso montar uma estratégia de estudos para a prova de cálculo que acontece daqui a três semanas, "
+    "considerando que trabalho de manhã, estudo à noite e tenho os fins de semana livres para revisar",
+])
+def test_demanding_requests_go_to_the_stronger_model(text):
+    from core.brain.routing import is_complex
+    assert is_complex(text)
+
+
+@pytest.mark.parametrize("text", [
+    "que horas são?", "abre o spotify", "vai chover em Contagem hoje?", "quanto está o dólar?",
+    "lembra que meu carro é prata", "toca Legião Urbana", "o que é uma API?", "por que o céu é azul?",
+    "pausa a música", "cria uma nota sobre a reunião",
+])
+def test_everyday_requests_stay_on_the_fast_model(text):
+    from core.brain.routing import is_complex
+    assert not is_complex(text)
+
+
+def _models_asked(brain):
+    return [c.kwargs["model"] for c in brain.client.models.generate_content.call_args_list]
+
+
+def test_complex_request_is_answered_by_the_stronger_model(tmp_path, monkeypatch):
+    import asyncio
+    from core.config import config
+    monkeypatch.setattr(config, "gemini_model", "rapido")
+    monkeypatch.setattr(config, "gemini_fallback_models", ["reserva"])
+    monkeypatch.setattr(config, "gemini_complex_model", "forte")
+    brain = _brain(tmp_path, ["Plano pronto.", "São 10h."])
+    statuses = []
+
+    async def status(text):
+        statuses.append(text)
+    brain.status_fn = status
+    assert asyncio.run(brain.process_user_intent("me ajude a planejar a semana"))["reply"] == "Plano pronto."
+    assert asyncio.run(brain.process_user_intent("o que é uma API?"))["reply"] == "São 10h."
+    assert _models_asked(brain) == ["forte", "rapido"]
+    assert statuses == ["Pensando com mais cuidado"]       # o HUD explica a demora maior
+
+
+def test_stronger_model_unavailable_falls_back_to_the_fast_one(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from google.genai import errors
+    from core.config import config
+    monkeypatch.setattr(config, "gemini_model", "rapido")
+    monkeypatch.setattr(config, "gemini_fallback_models", [])
+    monkeypatch.setattr(config, "gemini_complex_model", "forte")
+    brain = _brain(tmp_path, [])
+    brain.client.models.generate_content.side_effect = [
+        errors.APIError(503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}}),
+        SimpleNamespace(text="Plano simples.", function_calls=[], candidates=[SimpleNamespace(content="t")]),
+    ]
+    assert asyncio.run(brain.process_user_intent("me ajude a planejar a semana"))["reply"] == "Plano simples."
+    assert _models_asked(brain) == ["forte", "rapido"]
+
+
+def test_stronger_model_can_be_turned_off(tmp_path, monkeypatch):
+    import asyncio
+    from core.config import config
+    monkeypatch.setattr(config, "gemini_model", "rapido")
+    monkeypatch.setattr(config, "gemini_fallback_models", [])
+    monkeypatch.setattr(config, "gemini_complex_model", "")
+    brain = _brain(tmp_path, ["Plano."])
+    asyncio.run(brain.process_user_intent("me ajude a planejar a semana"))
+    assert _models_asked(brain) == ["rapido"]
+
+
+def test_complex_model_comes_from_the_env(monkeypatch):
+    from core.config import JarvisConfig
+    monkeypatch.setenv("GEMINI_COMPLEX_MODEL", "gemini-3.8-flash")
+    assert JarvisConfig().gemini_complex_model == "gemini-3.8-flash"
+    monkeypatch.setenv("GEMINI_COMPLEX_MODEL", "off")
+    assert JarvisConfig().gemini_complex_model == ""
+    monkeypatch.delenv("GEMINI_COMPLEX_MODEL")
+    assert JarvisConfig().gemini_complex_model == "gemini-3.6-flash"
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig
