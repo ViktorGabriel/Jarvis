@@ -10,6 +10,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
+from core.system import weather
+from core.system import web_search as web
 from core.system.app_launcher import AppLauncher
 from core.system.audio_controller import AudioFeedback
 from core.system.clipboard_manager import ClipboardManager
@@ -21,6 +23,8 @@ TOOL_LABELS = {
     "activate_workspace": "Preparando o workspace",
     "open_app": "Abrindo aplicativo",
     "open_website": "Abrindo site",
+    "get_weather": "Consultando o clima",
+    "web_search": "Pesquisando na web",
     "media_control": "Controlando a música",
     "volume": "Ajustando o volume",
     "deep_work": "Atualizando a sessão de foco",
@@ -134,6 +138,26 @@ class ToolSet:
             return "Qual site devo abrir, senhor?"
         result = AppLauncher.launch_browser(address)
         return f"Abrindo {url.strip()}, senhor." if result["success"] else f"Não consegui abrir {url}: {result['error']}."
+
+    def get_weather(self, city: str = "", days_ahead: int = 0) -> str:
+        """Clima atual e previsão do tempo de uma cidade, com temperatura, condição e chance de chuva.
+
+        Args:
+            city: Nome da cidade. Junte o estado ou o país quando houver ambiguidade, como 'Contagem, MG' ou 'Paris, França'. Vazio usa a cidade padrão do usuário.
+            days_ahead: 0 para hoje, 1 para amanhã, até 6.
+        """
+        city = city.strip() or config.home_city
+        if not city:
+            return "De qual cidade, senhor?"
+        return weather.report(city, int(days_ahead))
+
+    def web_search(self, query: str) -> str:
+        """Pesquisa na internet e devolve trechos de páginas e manchetes recentes. Use para notícias, cotações, resultados, preços, horários e qualquer fato atual ou que você não saiba com certeza.
+
+        Args:
+            query: Termos da busca, em português, como se digitados no Google.
+        """
+        return _outcome(web.search(query))
 
     def media_control(self, action: str) -> str:
         """Controla a reprodução de música.

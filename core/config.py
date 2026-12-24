@@ -38,5 +38,8 @@ class JarvisConfig(BaseModel):
     wake_word: str = Field(default_factory=lambda: _env("WAKE_WORD", "jarvis").lower())
     sample_rate: int = Field(default=16000)
 
+    # Cidade usada quando a pergunta sobre o clima não diz qual
+    home_city: str = Field(default_factory=lambda: _env("HOME_CITY"))
+
 
 config = JarvisConfig()
