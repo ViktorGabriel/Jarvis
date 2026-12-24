@@ -6,6 +6,7 @@ import { DiffDialog } from './components/DiffDialog';
 import { StatusPanel } from './components/StatusPanel';
 import { TelemetryBar } from './components/TelemetryBar';
 import { ToolsPanel } from './components/ToolsPanel';
+import { WeatherPanel } from './components/WeatherPanel';
 import { useJarvisSocket } from './hooks/useJarvisSocket';
 
 export function App() {
@@ -58,6 +59,7 @@ export function App() {
       <main className="flex min-h-0 flex-1 max-md:flex-col max-md:overflow-y-auto">
         <div className="flex w-[19.5rem] shrink-0 flex-col gap-6 overflow-y-auto px-5 pb-5 pt-2 max-md:contents">
           <StatusPanel jarvis={jarvis} />
+          <WeatherPanel weather={jarvis.weather} />
           <ToolsPanel jarvis={jarvis} />
         </div>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col max-md:order-2 max-md:min-h-[calc(100%-7.5rem)]">

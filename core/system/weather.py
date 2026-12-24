@@ -104,6 +104,28 @@ def _day_label(index: int, day: date) -> str:
     return f"{WEEKDAYS[day.weekday()].capitalize()} ({day:%d/%m})"
 
 
+def snapshot(city: str) -> Optional[Dict[str, Any]]:
+    """Clima de agora em dados, para o painel do HUD. None se não der para consultar."""
+    try:
+        place = _find_city(city)
+        if not place:
+            return None
+        data = _forecast(place["latitude"], place["longitude"])
+        now, daily = data["current"], data["daily"]
+        return {
+            "city": f"{place['name']} ({_region(place)})",
+            "temperature": round(now["temperature_2m"]),
+            "feels_like": round(now["apparent_temperature"]),
+            "condition": CONDITIONS.get(now["weather_code"], "tempo variável"),
+            "low": round(daily["temperature_2m_min"][0]),
+            "high": round(daily["temperature_2m_max"][0]),
+            "rain": daily["precipitation_probability_max"][0],
+        }
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:
+        logger.warning(f"Clima do painel indisponível: {type(e).__name__}")
+        return None
+
+
 def report(city: str, days_ahead: int = 0) -> str:
     """Clima agora e a previsão do dia pedido (0 = hoje), em uma ou duas frases."""
     days_ahead = max(0, int(days_ahead))

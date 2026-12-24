@@ -459,7 +459,9 @@ def test_reopened_hud_receives_the_previous_conversation(tmp_path):
     daemon.voice_io = type("V", (), {"is_recording": False})()
     daemon.interceptor = type("I", (), {"pending_tickets": {}})()
     daemon.files = type("F", (), {"pending": {}})()
+    daemon._weather = {"city": "Contagem (MG)", "temperature": 24}
     asyncio.run(daemon._sync_client(object()))
+    assert (EventType.WEATHER, {"weather": daemon._weather}) in sent
     history = [d for e, d in sent if e == EventType.HISTORY][0]["messages"]
     assert [(m["sender"], m["text"]) for m in history] == [("user", "meu projeto se chama Atlas"), ("jarvis", "Anotado.")]
     assert all(m["id"] and m["time"] for m in history)
@@ -1643,6 +1645,48 @@ def test_voice_report_reads_well(monkeypatch):
     assert "Microfone padrão: Microfone (Realtek)" in text and "2 microfones" in text
     assert "limiar calibrado: 6,0" in text and "Vosk entendeu: \"aves que horas são\"" in text
     assert "seguiria para o Gemini" in text and "Voz: Piper" in text
+
+
+# ── Painel de clima no HUD ───────────────────────────────────────────────────
+def test_weather_snapshot_for_the_hud(open_meteo_api):
+    from core.system import weather
+    snap = weather.snapshot("Contagem")
+    assert snap == {"city": "Contagem (MG)", "temperature": 24, "feels_like": 25, "condition": "céu limpo",
+                    "low": 17, "high": 28, "rain": 10}
+
+
+def test_weather_snapshot_failures_hide_the_panel(monkeypatch):
+    import httpx
+    from core.system import weather
+    monkeypatch.setattr(weather, "_get", lambda url, params: (_ for _ in ()).throw(httpx.ConnectError("sem rede")))
+    assert weather.snapshot("Contagem") is None
+    monkeypatch.setattr(weather, "_get", lambda url, params: {"results": []})
+    assert weather.snapshot("Cidadeinexistente") is None
+
+
+def test_daemon_sends_weather_to_the_hud_and_refreshes_it(tmp_path, monkeypatch):
+    import asyncio
+    from core.api.protocol import EventType
+    from core.config import config
+    from core.main import JarvisDaemon
+    from core.system import weather
+    calls, sent = [], []
+    monkeypatch.setattr(weather, "snapshot", lambda city: calls.append(city) or {"city": city, "temperature": 20})
+    monkeypatch.setattr(config, "home_city", "Contagem")
+
+    class Server:
+        async def broadcast(self, event, data):
+            sent.append((event, data))
+    daemon = JarvisDaemon.__new__(JarvisDaemon)
+    daemon.server, daemon._weather, daemon._weather_at = Server(), None, 0.0
+    asyncio.run(daemon._refresh_weather(now=1000.0))
+    asyncio.run(daemon._refresh_weather(now=1300.0))     # 5 min depois: ainda vale
+    asyncio.run(daemon._refresh_weather(now=1700.0))     # passou de 10 min: atualiza
+    assert calls == ["Contagem", "Contagem"]
+    assert sent[0] == (EventType.WEATHER, {"weather": {"city": "Contagem", "temperature": 20}})
+    monkeypatch.setattr(config, "home_city", "")
+    asyncio.run(daemon._refresh_weather(now=5000.0))
+    assert sent[-1] == (EventType.WEATHER, {"weather": None})
 
 
 # ── Modelos ──────────────────────────────────────────────────────────────────

@@ -24,6 +24,7 @@ class EventType(str, Enum):
     VOICE_STATUS = "VOICE_STATUS"
     NOTIFICATION = "NOTIFICATION"
     HISTORY = "HISTORY"
+    WEATHER = "WEATHER"
 
     # HUD -> Servidor
     USER_INPUT = "USER_INPUT"

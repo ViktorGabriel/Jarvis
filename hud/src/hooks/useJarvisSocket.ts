@@ -7,6 +7,7 @@ import type {
   HardwareMetrics,
   Message,
   QuotaStatus,
+  WeatherSnapshot,
   VoiceStatus,
 } from '../types';
 import { upsertMessage } from '../lib/messages';
@@ -33,6 +34,7 @@ export function useJarvisSocket() {
   const [hardware, setHardware] = useState<HardwareMetrics | null>(null);
   const [focus, setFocus] = useState<FocusSession | null>(null);
   const [quota, setQuota] = useState<QuotaStatus | null>(null);
+  const [weather, setWeather] = useState<WeatherSnapshot | null>(null);
   const [voice, setVoice] = useState<VoiceStatus>({ mic_enabled: false, speech_enabled: false, wake_word: null });
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [diffs, setDiffs] = useState<DiffPreview[]>([]);
@@ -69,6 +71,9 @@ export function useJarvisSocket() {
         case 'HISTORY':
           // Conversa anterior: só preenche a tela vazia, para não embaralhar uma conversa em andamento
           setMessages((prev) => (prev.length ? prev : (data.messages as Message[]).slice(-MAX_MESSAGES)));
+          break;
+        case 'WEATHER':
+          setWeather(data.weather ?? null);
           break;
         case 'SYSTEM_METRICS':
           setHardware(data.hardware);
@@ -191,6 +196,7 @@ export function useJarvisSocket() {
     hardware,
     focus,
     quota,
+    weather,
     voice,
     approval,
     diff,

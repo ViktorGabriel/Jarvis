@@ -34,6 +34,7 @@ from core.obsidian.rag import VaultRAG
 from core.obsidian.sop_manager import SOPManager
 from core.obsidian.vault_manager import ObsidianVaultManager
 from core.obsidian.watcher import ObsidianWatcher
+from core.system import weather
 from core.system.audio_controller import AudioFeedback
 from core.system.focus_manager import FocusManager
 from core.system.telemetry_service import TelemetryService
@@ -44,6 +45,7 @@ logger = logging.getLogger("JarvisCore")
 # Depois de uma resposta, dá para continuar a conversa sem repetir a palavra de ativação
 FOLLOW_UP_SECONDS = 15.0
 METRICS_INTERVAL_S = 2.0
+WEATHER_REFRESH_S = 600.0  # o mesmo tempo do cache da previsão
 
 # A frase inteira precisa ser a decisão: "não autorizado" e "quem autorizou?" não aprovam nada
 _APPROVE = re.compile(
@@ -117,6 +119,9 @@ class JarvisDaemon:
         self._command_lock = asyncio.Lock()
         self._command_task: Optional[asyncio.Task] = None
         self._follow_up_until: float = 0.0
+        self._weather: Optional[dict] = None  # clima da cidade padrão, para o painel do HUD
+        self._weather_at: float = 0.0
+        self._weather_task: Optional[asyncio.Task] = None
         self._volume_active = False
 
     async def _notify(self, message: str, level: str = "info"):
@@ -289,6 +294,7 @@ class JarvisDaemon:
         """Um HUD recém-aberto precisa ver o que já estava pendente."""
         await self.server.send_to(ws, EventType.VOICE_STATUS, self._voice_status())
         await self.server.send_to(ws, EventType.HISTORY, {"messages": self.brain.history.as_messages()})
+        await self.server.send_to(ws, EventType.WEATHER, {"weather": self._weather})
         for ticket in list(self.interceptor.pending_tickets.values()):
             await self.server.send_to(ws, EventType.SAFETY_APPROVAL_REQUEST, ticket.to_event())
         for entry in list(self.files.pending.values()):
@@ -303,6 +309,20 @@ class JarvisDaemon:
         await self.server.broadcast(EventType.SYSTEM_METRICS, metrics)
         return metrics
 
+    async def _refresh_weather(self, now: Optional[float] = None):
+        """Clima da cidade padrão para o painel do HUD, renovado a cada 10 minutos."""
+        now = time.time() if now is None else now
+        if not config.home_city:
+            if self._weather is not None or not self._weather_at:
+                self._weather, self._weather_at = None, now
+                await self.server.broadcast(EventType.WEATHER, {"weather": None})
+            return
+        if self._weather_at and now - self._weather_at < WEATHER_REFRESH_S:
+            return
+        self._weather_at = now
+        self._weather = await asyncio.to_thread(weather.snapshot, config.home_city)
+        await self.server.broadcast(EventType.WEATHER, {"weather": self._weather})
+
     async def _announce_due_reminders(self, when: datetime):
         for reminder in await asyncio.to_thread(self.brain.tools.reminders.pop_due, when):
             AudioFeedback.play_alert()
@@ -313,6 +333,8 @@ class JarvisDaemon:
         while True:
             try:
                 await self._announce_due_reminders(datetime.now())
+                if self._weather_task is None or self._weather_task.done():
+                    self._weather_task = asyncio.create_task(self._refresh_weather())  # rede: fora do laço
                 finished = self.focus.stop_if_expired()
                 if finished:
                     AudioFeedback.play_success()

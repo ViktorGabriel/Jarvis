@@ -30,6 +30,17 @@ export interface QuotaStatus {
   daily: boolean;
 }
 
+/** Clima de agora na cidade padrão, enviado pelo núcleo */
+export interface WeatherSnapshot {
+  city: string;
+  temperature: number;
+  feels_like: number;
+  condition: string;
+  low: number;
+  high: number;
+  rain: number;
+}
+
 export interface FocusSession {
   endsAt: number;
   targetSeconds: number;
