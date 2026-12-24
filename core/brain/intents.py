@@ -35,6 +35,7 @@ _STOP = r"(?:parar?|pare|encerrar?|encerre|finalizar?|finalize|terminar?|termine
 _FOCUS = r"(?:deep work|foco(?: total| profundo| tatico)?)"
 _OPEN = r"(?:abrir?|abra|abre|iniciar?|inicie)"
 _MACHINE = r"(?:maquina|sistema|hardware|computador|pc)"
+_DEVICE = r"(?:computador|pc|notebook|maquina)"
 
 _APPS = {
     "spotify": "spotify", "musica": "spotify",
@@ -122,6 +123,19 @@ _RULES: List[Tuple[re.Pattern, Callable[[re.Match], Optional[Action]]]] = [
 
         (rf"{_OPEN} (?:[oa] |uma )?({'|'.join(_APPS)})", lambda m: ("open_app", {"name": _APPS[m[1]]})),
         (rf"{_OPEN} (?:[oa] )?({'|'.join(WINDOWS_TOOLS)})", lambda m: ("open_app", {"name": m[1]})),
+
+        # Energia e tela (suspender, desligar e reiniciar ainda pedem confirmação)
+        (rf"(?:bloquear?|bloqueie|bloqueia|trancar?|tranca) (?:a tela|[oa] {_DEVICE})",
+         _fixed("computer_power", action="lock")),
+        (rf"(?:desligar?|desligue|desliga) [oa] {_DEVICE}", _fixed("computer_power", action="shutdown")),
+        (rf"(?:reiniciar?|reinicie|reinicia) [oa] {_DEVICE}", _fixed("computer_power", action="restart")),
+        (rf"(?:suspender?|suspenda|suspende|hibernar?|hiberna) [oa] {_DEVICE}", _fixed("computer_power", action="sleep")),
+        (r"(?:cancelar?|cancele|cancela) (?:o )?desligamento", _fixed("computer_power", action="cancel")),
+        (r"(?:(?:colocar?|coloque|ajustar?|ajuste|definir?) )?(?:o )?brilho (?:da tela )?(?:em |para |no )?(\d{1,3})(?: por cento)?",
+         lambda m: ("set_brightness", {"action": "set", "percent": int(m[1])})),
+        (r"(?:aumentar?|aumente|aumenta|subir?|suba|sobe) (?:o )?brilho(?: da tela)?", _fixed("set_brightness", action="up")),
+        (r"(?:diminuir?|diminua|diminui|abaixar?|abaixe|abaixa|baixar?|baixa) (?:o )?brilho(?: da tela)?",
+         _fixed("set_brightness", action="down")),
 
         # Git e testes
         (r"git status|status do git|verificar git|o que foi alterado|quais arquivos foram modificados",

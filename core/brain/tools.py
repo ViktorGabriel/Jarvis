@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
-from core.system import installed_apps, weather
+from core.system import installed_apps, power, weather
 from core.system import web_search as web
 from core.system.app_launcher import AppLauncher
 from core.system.audio_controller import AudioFeedback
@@ -29,6 +29,8 @@ TOOL_LABELS = {
     "play_music": "Procurando no Spotify",
     "media_control": "Controlando a música",
     "volume": "Ajustando o volume",
+    "computer_power": "Controlando o computador",
+    "set_brightness": "Ajustando o brilho",
     "deep_work": "Atualizando a sessão de foco",
     "get_clipboard_content": "Lendo a área de transferência",
     "set_clipboard_content": "Copiando para a área de transferência",
@@ -236,6 +238,59 @@ class ToolSet:
         if elapsed < 1:
             return "Sessão de foco encerrada, senhor. Durou menos de um minuto, então não registrei no diário."
         return f"Sessão de foco encerrada, senhor. Registrei {elapsed} minuto{'s' if elapsed > 1 else ''} na Daily Note."
+
+    async def computer_power(self, action: str) -> str:
+        """Bloqueia a tela, suspende, desliga ou reinicia o computador. Suspender, desligar e reiniciar pedem confirmação no HUD.
+
+        Args:
+            action: 'lock' (bloquear), 'sleep' (suspender), 'shutdown' (desligar em 60 s), 'restart' (reiniciar em 60 s) ou 'cancel' (cancelar o desligamento).
+        """
+        if action == "lock":
+            return "Tela bloqueada, senhor." if await asyncio.to_thread(power.lock) else NotDone(
+                "Não consegui bloquear a tela, senhor.")
+        if action == "cancel":
+            done, _ = await asyncio.to_thread(power.schedule, "cancel")
+            return "Desligamento cancelado, senhor." if done else "Não havia desligamento agendado, senhor."
+
+        labels = {"sleep": "suspender", "shutdown": "desligar", "restart": "reiniciar"}
+        if action not in labels:
+            return f"Ação de energia inválida: {action}."
+        command = {"sleep": "suspender o computador", "shutdown": "shutdown /s /t 60",
+                   "restart": "shutdown /r /t 60"}[action]
+        allowed = await self.interceptor.guard_command(
+            command, description=f"O assistente quer {labels[action]} o computador.", force_approval=True,
+            custom_reason="Programas abertos podem perder trabalho não salvo.",
+        )
+        if not allowed:
+            return NotDone(f"Tudo bem, senhor. Não vou {labels[action]} o computador.")
+        if action == "sleep":
+            return "Suspendendo o computador, senhor." if await asyncio.to_thread(power.suspend) else NotDone(
+                "Não consegui suspender o computador, senhor.")
+        done, output = await asyncio.to_thread(power.schedule, action)
+        if not done:
+            return NotDone(f"Não consegui {labels[action]} o computador, senhor: {output}")
+        verb = "desligar" if action == "shutdown" else "reiniciar"
+        return f"O computador vai {verb} em {power.SHUTDOWN_DELAY_S} segundos, senhor. Diga 'cancela o desligamento' para desfazer."
+
+    def set_brightness(self, action: str, percent: int = 50) -> str:
+        """Ajusta o brilho da tela do notebook.
+
+        Args:
+            action: 'set' (valor exato), 'up' (aumentar) ou 'down' (diminuir).
+            percent: Brilho de 0 a 100, usado apenas com 'set'.
+        """
+        if action in ("up", "down"):
+            current = power.get_brightness()
+            if current is None:
+                return "Não consigo ajustar o brilho desta tela, senhor. Monitores externos só mudam pelos botões do monitor."
+            step = power.BRIGHTNESS_STEP if action == "up" else -power.BRIGHTNESS_STEP
+            percent = current + step
+        elif action != "set":
+            return f"Ação de brilho inválida: {action}."
+        done, value = power.set_brightness(percent)
+        if not done:
+            return "Não consigo ajustar o brilho desta tela, senhor. Monitores externos só mudam pelos botões do monitor."
+        return f"Brilho em {value}%, senhor."
 
     def get_system_telemetry(self, metric: str = "summary") -> str:
         """Lê o uso atual de hardware do computador.

@@ -136,6 +136,92 @@ def test_music_search_opens_spotify(isolated_machine):
     assert reply == "Abri a busca por Tempo Perdido no Spotify, senhor."
 
 
+# ── Controle do Windows ──────────────────────────────────────────────────────
+class _Approver:
+    """Interceptor que responde sempre a mesma decisão e guarda o que foi pedido."""
+
+    def __init__(self, approve: bool):
+        self.approve, self.asked = approve, []
+
+    async def guard_command(self, command, description="", force_approval=False, custom_reason=""):
+        self.asked.append((command, force_approval))
+        return self.approve
+
+
+@pytest.fixture
+def power_calls(monkeypatch):
+    from core.system import power
+    calls = []
+    monkeypatch.setattr(power, "_run", lambda args: calls.append(args) or (0, ""))
+    monkeypatch.setattr(power, "_lock", lambda: calls.append("lock") or True)
+    monkeypatch.setattr(power, "_suspend", lambda: calls.append("suspend") or True)
+    return calls
+
+
+def _tools(interceptor=None):
+    from core.brain.tools import ToolSet
+    tools = ToolSet.__new__(ToolSet)
+    tools.interceptor = interceptor
+    return tools
+
+
+def test_locking_the_screen_needs_no_approval(power_calls):
+    import asyncio
+    approver = _Approver(False)
+    assert asyncio.run(_tools(approver).computer_power("lock")) == "Tela bloqueada, senhor."
+    assert power_calls == ["lock"] and approver.asked == []
+
+
+@pytest.mark.parametrize("action, expected_call", [
+    ("shutdown", ["shutdown", "/s", "/t", "60"]),
+    ("restart", ["shutdown", "/r", "/t", "60"]),
+    ("sleep", "suspend"),
+])
+def test_power_actions_wait_for_approval(power_calls, action, expected_call):
+    import asyncio
+    from core.brain.tools import NotDone
+    refused = asyncio.run(_tools(_Approver(False)).computer_power(action))
+    assert isinstance(refused, NotDone) and power_calls == []
+
+    approver = _Approver(True)
+    reply = asyncio.run(_tools(approver).computer_power(action))
+    assert power_calls == [expected_call] and approver.asked[0][1] is True
+    assert not isinstance(reply, NotDone)
+
+
+def test_scheduled_shutdown_can_be_cancelled(power_calls):
+    import asyncio
+    reply = asyncio.run(_tools(_Approver(False)).computer_power("cancel"))
+    assert power_calls == [["shutdown", "/a"]] and "cancelado" in reply
+
+
+def test_brightness_is_clamped_and_reports_desktop_monitors(monkeypatch):
+    from core.system import power
+    sent = []
+    monkeypatch.setattr(power, "_run", lambda args: sent.append(args) or (0, "70"))
+    assert _tools().set_brightness("set", 150) == "Brilho em 100%, senhor."
+    assert "Brightness=100}" in sent[-1][-1]
+    assert _tools().set_brightness("up") == "Brilho em 90%, senhor."  # 70 lido + 20
+    monkeypatch.setattr(power, "_run", lambda args: (1, "Not supported"))
+    assert "monitor" in _tools().set_brightness("set", 50)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("bloqueia a tela", ("computer_power", {"action": "lock"})),
+    ("Jarvis, bloquear o computador", ("computer_power", {"action": "lock"})),
+    ("desliga o pc", ("computer_power", {"action": "shutdown"})),
+    ("reiniciar o computador", ("computer_power", {"action": "restart"})),
+    ("suspender o notebook", ("computer_power", {"action": "sleep"})),
+    ("cancela o desligamento", ("computer_power", {"action": "cancel"})),
+    ("brilho em 40", ("set_brightness", {"action": "set", "percent": 40})),
+    ("aumenta o brilho", ("set_brightness", {"action": "up"})),
+    ("diminuir o brilho da tela", ("set_brightness", {"action": "down"})),
+])
+def test_power_shortcuts(text, expected):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == expected
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig
