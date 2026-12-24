@@ -34,6 +34,15 @@ MAX_TOOL_STEPS = 8
 HISTORY_TURNS = 10
 MODEL_COOLDOWN_S = 60.0
 NO_SPEECH = "SEM_FALA"
+# "Abrindo o site, senhor." sem chamar ferramenta: o modelo anunciou e não fez
+_ANNOUNCED_ACTION = re.compile(
+    r"^(?:(?:ok|certo|claro|pronto|perfeito|entendido) (?:senhor )?)?"
+    r"(?:vou abrir|abrindo|abrirei|estou abrindo|ja abri|abri\b|aberto)"
+)
+_DO_IT_NOW = (
+    "Você anunciou a ação, mas não chamou nenhuma ferramenta. Chame a ferramenta agora. "
+    "Se não puder, diga em uma frase por que não."
+)
 _SOUND_TAG = re.compile(r"<[^>]*>|\[[^\]]*\]")  # "<noise>", "[música]"
 
 _CLIPBOARD_REQUEST = re.compile(
@@ -198,6 +207,7 @@ class GeminiBrain:
         results: List[str] = []
         not_done: List[str] = []
         previous_calls = None
+        nudged = False
 
         for _ in range(MAX_TOOL_STEPS):
             try:
@@ -212,7 +222,15 @@ class GeminiBrain:
             if not calls:
                 if not_done:
                     return "\n".join(not_done)
-                return (response.text or "").strip() or "\n".join(results) or "Não tenho uma resposta para isso, senhor."
+                text = (response.text or "").strip()
+                if previous_calls is None and _ANNOUNCED_ACTION.match(intents.normalize(text)):
+                    if nudged:
+                        return "Não cheguei a abrir nada, senhor. Pode repetir o pedido com o nome do site?"
+                    nudged = True
+                    contents.append(response.candidates[0].content)
+                    contents.append(types.Content(role="user", parts=[types.Part(text=_DO_IT_NOW)]))
+                    continue
+                return text or "\n".join(results) or "Não tenho uma resposta para isso, senhor."
 
             signature = [(c.name, dict(c.args or {})) for c in calls]
             if signature == previous_calls:

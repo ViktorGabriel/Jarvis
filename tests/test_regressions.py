@@ -21,13 +21,14 @@ from google.genai import errors
 from core.brain.intents import match_intent
 from core.brain.live_client import GeminiBrain
 from core.brain.speech import to_speakable
-from core.brain.tools import TOOL_LABELS
+from core.brain.tools import TOOL_LABELS, ToolSet
 from core.brain.voice_io import VoiceIO
 from core.config import config
 from core.engineering.diff_engine import DiffEngine, WorkspaceFiles
 from core.engineering.runner import is_test_command
 from core.governance.interceptor import SafetyTicket
 from core.governance.policy import GovernancePolicy, RiskLevel
+from core.system.app_launcher import AppLauncher
 from core.system.telemetry_service import TelemetryService
 from core.main import JarvisDaemon, _stop_when_parent_exits, has_wake_word, parse_voice_decision
 from core.obsidian.journal import JournalManager
@@ -298,6 +299,53 @@ def test_ordinary_sentences_go_to_the_model(text):
     assert match_intent(text) is None
 
 
+# ── Sites ────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("text, expected", [
+    ("abre o xvideos.com", "xvideos.com"),
+    ("Jarvis, acessa https://www.reddit.com/r/brasil", "https://www.reddit.com/r/brasil"),
+    ("entra no xvideos ponto com por favor", "xvideos.com"),
+    ("abre o site do g1", "g1"),
+    ("abrir a página da receita federal.", "receita federal"),
+    ("vai para o site xvideos", "xvideos"),
+])
+def test_any_site_opens_without_the_model(text, expected):
+    assert match_intent(text) == ("open_website", {"url": expected})
+
+
+@pytest.mark.parametrize("text", [
+    "abre o arquivo main.py",
+    "abre o main.py",
+    "abre a calculadora",
+    "vai chover amanhã?",
+])
+def test_open_requests_that_are_not_sites_go_to_the_model(text):
+    assert match_intent(text) is None
+
+
+def test_apps_keep_priority_over_sites():
+    assert match_intent("abre o google") == ("open_app", {"name": "browser"})
+
+
+@pytest.mark.parametrize("target, url", [
+    ("xvideos.com", "https://xvideos.com"),
+    ("WWW.Reddit.com/r/brasil", "https://www.reddit.com/r/brasil"),
+    ("https://exemplo.com.br/a?b=1", "https://exemplo.com.br/a?b=1"),
+    ("receita federal", "https://duckduckgo.com/?q=%21ducky+receita+federal&kp=-2"),
+])
+def test_site_names_and_domains_become_addresses(target, url):
+    assert AppLauncher.website_url(target) == url
+
+
+def test_website_tool_never_opens_other_schemes(monkeypatch):
+    tools = ToolSet.__new__(ToolSet)
+    opened = []
+    monkeypatch.setattr(AppLauncher, "_open", classmethod(lambda cls, target, app: opened.append(target) or {"success": True, "app": app}))
+    for target in ["file:///C:/Windows/System32/calc.exe", "javascript:alert(1)", "C:\\Windows\\notepad.exe"]:
+        tools.open_website(target)
+    assert all(t.startswith("https://duckduckgo.com/?q=") for t in opened)
+    assert tools.open_website("xvideos.com") == "Abrindo xvideos.com, senhor." and opened[-1] == "https://xvideos.com"
+
+
 def test_every_shortcut_targets_an_existing_tool():
     from core.brain import intents
     from core.brain.tools import ToolSet
@@ -364,6 +412,32 @@ def test_refused_action_is_never_reported_as_done(tmp_path):
         return {"success": False, "reply": "Envio cancelado."}
     brain.tools.git.push = refused
     assert asyncio.run(brain.process_user_intent("suba o código para mim"))["reply"] == "Envio cancelado."
+
+
+def test_announced_action_without_a_tool_call_is_carried_out(tmp_path, monkeypatch):
+    """O Gemini real respondeu "Abrindo o xvideos" sem chamar open_website."""
+    opened = []
+    monkeypatch.setattr(AppLauncher, "_open", classmethod(lambda cls, target, app: opened.append(target) or {"success": True, "app": app}))
+    brain = _brain(tmp_path, [
+        _response("Abrindo o xvideos para o senhor."),
+        _response(calls=[("open_website", {"url": "xvideos.com"})]),
+        _response("Abrindo o xvideos para o senhor."),
+    ])
+    reply = asyncio.run(brain.process_user_intent("quero assistir uns vídeos no xvideos"))["reply"]
+    assert opened == ["https://xvideos.com"] and reply == "Abrindo o xvideos para o senhor."
+
+
+def test_announced_action_never_done_is_not_reported_as_done(tmp_path):
+    brain = _brain(tmp_path, [_response("Vou abrir o site agora, senhor.")] * 3)
+    reply = asyncio.run(brain.process_user_intent("quero ver aquele site"))["reply"]
+    assert "abrir" not in reply.lower() or "não" in reply.lower()
+    assert brain.client.models.generate_content.call_count == 2
+
+
+def test_plain_answers_are_not_retried(tmp_path):
+    brain = _brain(tmp_path, [_response("Abrir um arquivo em Python usa a função open, senhor.")])
+    assert asyncio.run(brain.process_user_intent("como abro um arquivo em python?"))["reply"].startswith("Abrir um arquivo")
+    assert brain.client.models.generate_content.call_count == 1
 
 
 def _api_error(code, message="x"):

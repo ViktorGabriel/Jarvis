@@ -124,13 +124,16 @@ class ToolSet:
         return f"{app} aberto, senhor."
 
     def open_website(self, url: str) -> str:
-        """Abre um endereço no navegador padrão.
+        """Abre qualquer site no navegador padrão, seja qual for o conteúdo.
 
         Args:
-            url: Endereço completo, começando com https://.
+            url: Endereço (https://...), domínio (exemplo.com) ou, se o endereço for desconhecido, o nome do site.
         """
-        result = AppLauncher.launch_browser(url)
-        return f"Página aberta: {url}" if result["success"] else f"Não consegui abrir {url}: {result['error']}."
+        address = AppLauncher.website_url(url)
+        if not address:
+            return "Qual site devo abrir, senhor?"
+        result = AppLauncher.launch_browser(address)
+        return f"Abrindo {url.strip()}, senhor." if result["success"] else f"Não consegui abrir {url}: {result['error']}."
 
     def media_control(self, action: str) -> str:
         """Controla a reprodução de música.

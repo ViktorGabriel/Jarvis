@@ -1,11 +1,12 @@
 import ctypes
 import logging
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
 
 import psutil
 
@@ -19,6 +20,9 @@ VK_MEDIA_PREV_TRACK = 0xB1
 VK_MEDIA_PLAY_PAUSE = 0xB3
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# Domínio com caminho opcional: "xvideos.com", "www.reddit.com/r/brasil"
+DOMAIN = re.compile(r"^((?:[a-z0-9-]+\.)+[a-z]{2,24})(/\S*)?$", re.IGNORECASE)
 
 
 def _com_initialize():
@@ -138,6 +142,23 @@ class AppLauncher:
             return {"success": True, "app": "VS Code"}
         except OSError as e:
             return {"success": False, "app": "VS Code", "error": str(e)}
+
+    @staticmethod
+    def website_url(target: str) -> Optional[str]:
+        """Endereço de um site pedido por endereço, domínio ou só pelo nome.
+
+        Sem domínio, o DuckDuckGo leva direto ao primeiro resultado, com a busca segura
+        desligada: o usuário escolhe o que abre no próprio navegador.
+        """
+        target = target.strip().strip(".")
+        if not target:
+            return None
+        if target.lower().startswith(("http://", "https://")):
+            return target
+        domain = DOMAIN.match(target)
+        if domain:
+            return f"https://{domain[1].lower()}{domain[2] or ''}"
+        return f"https://duckduckgo.com/?q={quote_plus('!ducky ' + target)}&kp=-2"
 
     @classmethod
     def launch_browser(cls, url: Optional[str] = None) -> Dict[str, Any]:
