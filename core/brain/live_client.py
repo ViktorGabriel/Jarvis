@@ -67,6 +67,7 @@ class GeminiBrain:
         status_fn: Optional[Callable[[str], Awaitable[None]]] = None,
     ):
         self.rag = rag
+        self.vault = vault
         self.status_fn = status_fn
         self.tools = ToolSet(
             vault=vault,
@@ -189,6 +190,16 @@ class GeminiBrain:
     # ── Intenções ────────────────────────────────────────────────────────────
     async def process_user_intent(self, text: str) -> Dict[str, Any]:
         """Resolve um pedido por atalho local ou pelo Gemini."""
+        dictation = self.tools.dictation
+        if dictation.active:
+            if not intents.ends_dictation(text):
+                await asyncio.to_thread(dictation.add, text)
+                return {"reply": "", "silent": True}  # só anota: nem modelo, nem resposta
+            path, words = dictation.stop()
+            title = path.rsplit("/", 1)[-1][:-3]
+            reply = f"Ditado salvo em '{title}', com {words} palavra{'s' if words != 1 else ''}, senhor."
+            await asyncio.to_thread(self.history.append, text, reply)
+            return {"reply": reply}
         if intents.wants_history_cleared(text):
             await asyncio.to_thread(self.history.clear)
             return {"reply": "Histórico da conversa apagado, senhor."}

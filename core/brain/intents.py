@@ -385,6 +385,20 @@ _CLEAR_HISTORY = re.compile(
 )
 
 
+_START_DICTATION = re.compile(
+    r"^(?:(?:comecar?|comece|comeca|iniciar?|inicie|inicia|abrir?|abre|ativar?|ativa|ligar?|liga) (?:o |um |modo )?ditado"
+    r"|modo ditado|vou ditar|quero ditar)$"
+)
+_END_DICTATION = re.compile(
+    r"^(?:(?:parar?|pare|para|encerrar?|encerra|encerre|terminar?|termina|termine|finalizar?|finaliza|desligar?|desliga)"
+    r" (?:o )?ditado|fim do ditado|acabou o ditado)$"
+)
+
+
+def ends_dictation(text: str) -> bool:
+    return bool(_END_DICTATION.match(normalize(text)))
+
+
 def wants_history_cleared(text: str) -> bool:
     return bool(_CLEAR_HISTORY.match(normalize(text)))
 
@@ -404,6 +418,8 @@ def match_intent(text: str) -> Optional[Action]:
         found = action(match) if match else None
         if found:
             return found
+    if _START_DICTATION.match(command):
+        return "start_dictation", {}
     if _BRIEFING.match(command):
         return "morning_briefing", {}
     return (_reminder(command) or _memory(text) or _agenda(command) or _screen(command) or _weather(command)

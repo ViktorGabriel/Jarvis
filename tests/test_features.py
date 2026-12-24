@@ -986,6 +986,78 @@ def test_morning_briefing_shortcuts(text):
     assert match_intent(text) == ("morning_briefing", {})
 
 
+# ── Ditado ───────────────────────────────────────────────────────────────────
+def test_dictation_writes_each_phrase_as_a_paragraph(tmp_path):
+    from core.obsidian.dictation import Dictation
+    from core.obsidian.vault_manager import ObsidianVaultManager
+    vault = ObsidianVaultManager(tmp_path / "vault")
+    dictation = Dictation(vault, clock=lambda: datetime(2026, 12, 24, 14, 30))
+    assert not dictation.active
+    path = dictation.start()
+    assert path == "Human/Voice Notes/Ditado 2026-12-24 1430.md" and dictation.active
+    dictation.add("primeira ideia do projeto")
+    dictation.add("Segunda frase já pontuada!")
+    assert dictation.stop() == (path, 8)
+    assert not dictation.active
+    assert vault.read_note(path) == ("# Ditado de 24/12/2026 às 14:30\n\n"
+                                     "Primeira ideia do projeto.\n\nSegunda frase já pontuada!\n\n")
+
+
+def test_dictation_flow_through_the_brain(tmp_path):
+    import asyncio
+    brain = _brain(tmp_path, [])
+    say = lambda text: asyncio.run(brain.process_user_intent(text))
+    assert say("começar ditado")["reply"].startswith("Pode falar, senhor.")
+    assert say("o cliente quer o relatório até sexta") == {"reply": "", "silent": True}
+    assert say("abre o spotify") == {"reply": "", "silent": True}   # durante o ditado, comandos viram texto
+    reply = say("parar ditado")["reply"]
+    assert reply.startswith("Ditado salvo em 'Ditado ") and "com 10 palavras" in reply
+    note = brain.vault.list_notes("Human/Voice Notes")[0]["path"]
+    assert "O cliente quer o relatório até sexta.\n\nAbre o spotify.\n\n" in brain.vault.read_note(note)
+    assert brain.client.models.generate_content.call_count == 0
+    assert [t.user for t in brain.history.turns()] == ["começar ditado", "parar ditado"]
+
+
+def test_dictation_needs_no_wake_word_and_stays_quiet(tmp_path):
+    import asyncio
+    from core.main import JarvisDaemon
+    from core.api.protocol import AgentState
+    brain = _brain(tmp_path, [])
+    asyncio.run(brain.process_user_intent("começar ditado"))
+    heard, spoken = [], []
+
+    async def transcribe(wav):
+        return "lembrar de comprar café"
+    brain.transcribe_audio = transcribe
+
+    class Server:
+        state = AgentState.IDLE
+        async def update_state(self, state, detail=""):
+            self.state = state
+        async def broadcast(self, event, data):
+            heard.append(data)
+    daemon = JarvisDaemon.__new__(JarvisDaemon)
+    daemon.server, daemon.brain, daemon.speech_enabled = Server(), brain, True
+    daemon._follow_up_until = 0
+    daemon._command_lock, daemon._command_task = asyncio.Lock(), None
+    daemon.interceptor = type("I", (), {"pending_tickets": {}})()
+    daemon.voice_io = type("V", (), {"stop_speaking": lambda self: None})()
+    async def say(text):
+        spoken.append(text)
+    daemon._say = say
+    asyncio.run(daemon._process_speech(b"wav"))
+    assert any(d.get("text") == "lembrar de comprar café" for d in heard)   # entrou sem dizer "Jarvis"
+    assert spoken == [] and not any(d.get("sender") == "jarvis" for d in heard)
+    note = brain.vault.list_notes("Human/Voice Notes")[0]["path"]
+    assert "Lembrar de comprar café." in brain.vault.read_note(note)
+
+
+@pytest.mark.parametrize("text", ["começar ditado", "Jarvis, modo ditado", "iniciar o ditado", "vou ditar"])
+def test_dictation_shortcuts(text):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == ("start_dictation", {})
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

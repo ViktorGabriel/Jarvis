@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
+from core.obsidian.dictation import Dictation
 from core.obsidian.memory import LongTermMemory
 from core.system import agenda, file_finder, installed_apps, power, quotes, reminders, screen, weather
 from core.system.reminders import ReminderStore
@@ -50,6 +51,7 @@ TOOL_LABELS = {
     "get_agenda": "Lendo a agenda",
     "look_at_screen": "Olhando a tela",
     "morning_briefing": "Preparando o resumo do dia",
+    "start_dictation": "Começando o ditado",
     "create_calendar_event": "Preparando o evento",
     "play_music": "Procurando no Spotify",
     "media_control": "Controlando a música",
@@ -115,6 +117,7 @@ class ToolSet:
         self.files = files
         self.reminders = ReminderStore(config.data_dir / "reminders.json")
         self.memory = LongTermMemory(vault)
+        self.dictation = Dictation(vault)
         # O cérebro liga aqui a visão do Gemini: (png, pergunta) -> descrição
         self.vision = None
 
@@ -195,6 +198,12 @@ class ToolSet:
         if not city:
             return "De qual cidade, senhor?"
         return weather.report(city, int(days_ahead))
+
+    def start_dictation(self) -> str:
+        """Começa o modo ditado: tudo o que o usuário disser em seguida vai para uma nota do Obsidian, até ele dizer 'parar ditado'."""
+        path = self.dictation.start()
+        title = path.rsplit("/", 1)[-1][:-3]
+        return f"Pode falar, senhor. Vou anotar tudo em '{title}' até o senhor dizer 'parar ditado'."
 
     async def morning_briefing(self) -> str:
         """Resumo do dia: clima, agenda, prioridades da Daily Note, lembretes de hoje e manchetes. Use quando o usuário der bom dia ou pedir o resumo do dia."""

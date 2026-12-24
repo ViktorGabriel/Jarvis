@@ -161,7 +161,8 @@ class JarvisDaemon:
                 self.interceptor.resolve_latest(decision)
             return
 
-        if not in_follow_up and not has_wake_word(text, config.wake_word):
+        dictating = self.brain.tools.dictation.active  # no ditado, toda frase é para anotar
+        if not (in_follow_up or dictating) and not has_wake_word(text, config.wake_word):
             return
 
         await self.server.broadcast(EventType.TRANSCRIPT, {
@@ -202,12 +203,14 @@ class JarvisDaemon:
             self._command_task = asyncio.current_task()
             await self.server.update_state(AgentState.THINKING, "Processando")
             try:
-                if normalize(text):
-                    reply = (await self.brain.process_user_intent(text))["reply"]
-                else:
-                    reply = "Sim, senhor?"  # só chamou pelo nome
-                await self._send_reply(reply)
-                await self._say(reply)
+                result = {"reply": "Sim, senhor?"}  # só chamou pelo nome
+                if normalize(text) or self.brain.tools.dictation.active:
+                    result = await self.brain.process_user_intent(text)
+                reply = result["reply"]
+                if reply:
+                    await self._send_reply(reply)
+                if reply and not result.get("silent"):
+                    await self._say(reply)
             except asyncio.CancelledError:
                 await self._notify("Comando interrompido.")
             except Exception:
