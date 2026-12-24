@@ -3,6 +3,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
+const { loginItemOptions, startsHidden } = require('./startup.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
 const ICON = path.join(__dirname, '../public/icon.png');
@@ -101,7 +102,8 @@ function createWindow() {
     },
   });
 
-  mainWindow.once('ready-to-show', showWindow);
+  // Aberto junto com o Windows, espera na bandeja
+  if (!startsHidden(process.argv)) mainWindow.once('ready-to-show', showWindow);
   mainWindow.on('close', (event) => {
     if (isQuitting) return;
     event.preventDefault();
@@ -126,11 +128,23 @@ function createWindow() {
   else mainWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { port: String(PORT) } });
 }
 
+function startupOptions(enabled) {
+  return loginItemOptions(enabled, { isPackaged: app.isPackaged, execPath: process.execPath, appPath: app.getAppPath() });
+}
+
 function createTray() {
   tray = new Tray(ICON);
   tray.setToolTip('Jarvis');
+  // Mesmos path e args ao consultar: o Windows guarda uma entrada por combinação
+  const { openAtLogin } = app.getLoginItemSettings(startupOptions(true));
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Abrir Jarvis', click: showWindow },
+    {
+      label: 'Iniciar com o Windows',
+      type: 'checkbox',
+      checked: openAtLogin,
+      click: (item) => app.setLoginItemSettings(startupOptions(item.checked)),
+    },
     { type: 'separator' },
     { label: 'Sair', click: () => app.quit() },
   ]));
