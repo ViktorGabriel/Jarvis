@@ -465,6 +465,67 @@ def test_reopened_hud_receives_the_previous_conversation(tmp_path):
     assert all(m["id"] and m["time"] for m in history)
 
 
+# ── Memória de longo prazo ───────────────────────────────────────────────────
+@pytest.fixture
+def memory(tmp_path):
+    from core.obsidian.memory import LongTermMemory
+    from core.obsidian.vault_manager import ObsidianVaultManager
+    return LongTermMemory(ObsidianVaultManager(tmp_path / "vault"))
+
+
+def test_facts_are_saved_in_a_vault_note_without_duplicates(memory):
+    assert memory.remember("Meu time é o Atlético Mineiro") is True
+    assert memory.remember("meu time é o atlético mineiro.") is False   # repetido
+    memory.remember("Prefiro respostas curtas")
+    note = memory.vault.read_note("Human/User Context/Memória.md")
+    assert "- Meu time é o Atlético Mineiro" in note and "- Prefiro respostas curtas" in note
+    assert memory.facts() == ["Meu time é o Atlético Mineiro", "Prefiro respostas curtas"]
+
+
+def test_facts_can_be_forgotten(memory):
+    memory.remember("Meu time é o Atlético Mineiro")
+    memory.remember("Moro em Contagem")
+    assert memory.forget("atletico") == ["Meu time é o Atlético Mineiro"]
+    assert memory.facts() == ["Moro em Contagem"]
+    assert memory.forget("cruzeiro") == []
+
+
+def test_facts_edited_in_obsidian_are_read_back(memory):
+    memory.remember("Moro em Contagem")
+    path = "Human/User Context/Memória.md"
+    memory.vault.write_note(path, memory.vault.read_note(path) + "- Tenho um gato chamado Thor\n")
+    assert "Tenho um gato chamado Thor" in memory.facts()
+
+
+def test_every_fact_reaches_the_model(memory):
+    from core.obsidian.rag import VaultRAG
+    for i in range(40):
+        memory.remember(f"Fato número {i} com algum texto para ocupar espaço na nota")
+    context = VaultRAG(memory.vault).build_system_context()
+    assert "Fato número 0 " in context and "Fato número 39 " in context
+
+
+def test_memory_tools(memory):
+    tools = _tools()
+    tools.memory = memory
+    assert tools.remember_fact("Meu time é o Galo") == "Vou lembrar disso, senhor."
+    assert tools.remember_fact("Meu time é o Galo") == "Eu já sabia disso, senhor."
+    assert tools.forget_fact("galo") == "Esqueci: Meu time é o Galo."
+    assert "Não encontrei" in tools.forget_fact("galo")
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Jarvis, lembra que meu time é o Galo", ("remember_fact", {"fact": "meu time é o Galo"})),
+    ("Lembre-se de que eu prefiro café sem açúcar", ("remember_fact", {"fact": "eu prefiro café sem açúcar"})),
+    ("guarda que a senha do wifi fica na geladeira", ("remember_fact", {"fact": "a senha do wifi fica na geladeira"})),
+    ("esquece que meu time é o Galo", ("forget_fact", {"query": "meu time é o Galo"})),
+    ("me lembra que preciso ligar daqui a 10 minutos", ("set_reminder", {"text": "preciso ligar", "minutes": 10})),
+])
+def test_memory_shortcuts(text, expected):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == expected
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
+from core.obsidian.memory import LongTermMemory
 from core.system import file_finder, installed_apps, power, reminders, weather
 from core.system.reminders import ReminderStore
 from core.system import web_search as web
@@ -45,6 +46,8 @@ TOOL_LABELS = {
     "capture_to_inbox": "Anotando na Inbox do Obsidian",
     "search_notes": "Buscando nas notas do Obsidian",
     "read_note": "Lendo nota do Obsidian",
+    "remember_fact": "Guardando na memória",
+    "forget_fact": "Apagando da memória",
     "create_project_note": "Criando nota no Obsidian",
     "setup_daily_journal": "Montando a Daily Note",
     "close_daily_journal": "Fechando a Daily Note",
@@ -90,6 +93,7 @@ class ToolSet:
         self.telemetry = telemetry
         self.files = files
         self.reminders = ReminderStore(config.data_dir / "reminders.json")
+        self.memory = LongTermMemory(vault)
 
     def functions(self) -> List[Callable]:
         return [getattr(self, name) for name in TOOL_LABELS]
@@ -410,6 +414,25 @@ class ToolSet:
         if not results:
             return "Nenhuma nota encontrada."
         return "\n".join(f"- {r['path']}: {r['snippet'][:250]}" for r in results)
+
+    def remember_fact(self, fact: str) -> str:
+        """Guarda para sempre um fato sobre o usuário ou uma preferência dele. Use quando ele pedir para lembrar de algo.
+
+        Args:
+            fact: O fato em uma frase, como 'Meu time é o Atlético Mineiro'.
+        """
+        return "Vou lembrar disso, senhor." if self.memory.remember(fact) else "Eu já sabia disso, senhor."
+
+    def forget_fact(self, query: str) -> str:
+        """Apaga da memória os fatos que contêm um texto.
+
+        Args:
+            query: Parte do fato a esquecer.
+        """
+        removed = self.memory.forget(query)
+        if not removed:
+            return f"Não encontrei nada sobre '{query}' na minha memória, senhor."
+        return "Esqueci: " + "; ".join(removed) + "."
 
     def read_note(self, path: str) -> str:
         """Lê uma nota inteira do Obsidian.

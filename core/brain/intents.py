@@ -284,6 +284,24 @@ def _reminder(command: str) -> Optional[Action]:
     return None
 
 
+# Memória: "lembra que meu time é o Galo". Lê o texto original para guardar acentos e maiúsculas.
+# "me lembra que..." é pedido de lembrete, não de memória.
+_VOCATIVE = r"^(?:(?:ei|oi|ok)\s+)?(?:jarvis[,:]?\s+)?"
+_REMEMBER = re.compile(
+    _VOCATIVE + r"(?:lembr[ae](?:-se)?|guard[ae]|memoriz[ae])\s+(?:de\s+)?que\s+(.+?)[.!]?$", re.IGNORECASE
+)
+_FORGET = re.compile(_VOCATIVE + r"esque[cç][ae](?:-se)?\s+(?:de\s+)?que\s+(.+?)[.!]?$", re.IGNORECASE)
+
+
+def _memory(text: str) -> Optional[Action]:
+    text = text.strip()
+    remember = _REMEMBER.match(text)
+    if remember:
+        return "remember_fact", {"fact": remember[1].strip()}
+    forget = _FORGET.match(text)
+    return ("forget_fact", {"query": forget[1].strip()}) if forget else None
+
+
 _MIC_CHECK = re.compile(
     r"^(?:alo|testando|teste de (?:microfone|audio|som)"
     r"|(?:(?:voce|vc) )?(?:(?:esta|ta|consegue) )?me (?:ouve|ouvindo|ouvir|escuta|escutando|escutar))$"
@@ -324,7 +342,7 @@ def match_intent(text: str) -> Optional[Action]:
         found = action(match) if match else None
         if found:
             return found
-    return _reminder(command) or _weather(command) or _music(command) or _website(text)
+    return _reminder(command) or _memory(text) or _weather(command) or _music(command) or _website(text)
 
 
 async def route(text: str, tools: Any) -> Optional[str]:
