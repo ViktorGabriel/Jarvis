@@ -25,6 +25,21 @@ from core.system.clipboard_manager import ClipboardManager
 
 logger = logging.getLogger("ToolSet")
 
+# Só leem: rodam sempre, mesmo depois de conteúdo externo entrar na conversa
+READ_ONLY_TOOLS = {
+    "get_weather", "web_search", "get_exchange_rate", "get_agenda", "look_at_screen", "morning_briefing",
+    "list_reminders", "find_files", "get_clipboard_content", "search_notes", "read_note", "read_workspace_file",
+    "git_inspect", "docker_inspect_services", "check_service_health", "list_available_sops", "get_system_telemetry",
+}
+# Trazem texto que o usuário não escreveu (páginas, tela, convites da agenda): pode haver instruções
+# plantadas ali. Depois delas, no mesmo pedido, qualquer ação pede confirmação no HUD.
+UNTRUSTED_SOURCES = {"web_search", "look_at_screen", "get_clipboard_content", "get_agenda", "morning_briefing"}
+
+
+def needs_care(tool: str) -> bool:
+    """Ferramenta com efeito no computador ou nos dados. Uma ferramenta nova cai aqui até ser classificada."""
+    return tool not in READ_ONLY_TOOLS
+
 WEEKDAYS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
 MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro",
           "outubro", "novembro", "dezembro"]

@@ -13,7 +13,7 @@ from core.brain import intents
 from core.brain import quota
 from core.brain.history import ConversationHistory
 from core.brain.prompts import JARVIS_SYSTEM_INSTRUCTION
-from core.brain.tools import TOOL_LABELS, NotDone, ToolSet
+from core.brain.tools import TOOL_LABELS, UNTRUSTED_SOURCES, NotDone, ToolSet, needs_care
 from core.config import config
 from core.engineering.diff_engine import WorkspaceFiles
 from core.engineering.docker_manager import DockerManager
@@ -249,12 +249,27 @@ class GeminiBrain:
             f"## Notas possivelmente relevantes\n{notes or 'Nenhuma.'}"
         )
 
+    async def _confirm_after_outside_content(self, call: Any) -> bool:
+        """Instruções plantadas numa página não podem agir sozinhas: o usuário confirma no HUD."""
+        interceptor = getattr(self.tools, "interceptor", None)
+        if interceptor is None:
+            return False
+        args = ", ".join(f"{key}={value!r}" for key, value in dict(call.args or {}).items())
+        return await interceptor.guard_command(
+            command=f"{call.name}({args})"[:400],
+            description=TOOL_LABELS.get(call.name, call.name),
+            force_approval=True,
+            custom_reason="Pedido depois de ler conteúdo da web, da tela ou da agenda, que pode conter "
+                          "instruções de terceiros. Confirme se foi o senhor quem pediu isto.",
+        )
+
     async def _run_tool_loop(self, contents: List[Any], gen_config: types.GenerateContentConfig) -> str:
         """Alterna modelo e ferramentas até sair uma resposta em texto."""
         results: List[str] = []
         not_done: List[str] = []
         previous_calls = None
         nudged = False
+        tainted = False  # já entrou conteúdo de fora (web, tela, agenda) neste pedido
 
         for _ in range(MAX_TOOL_STEPS):
             try:
@@ -289,7 +304,11 @@ class GeminiBrain:
                 logger.info(f"Ferramenta: {call.name}")
                 if self.status_fn:
                     await self.status_fn(TOOL_LABELS.get(call.name, call.name))
-                result = await self.tools.call(call.name, call.args)
+                if tainted and needs_care(call.name) and not await self._confirm_after_outside_content(call):
+                    result = NotDone(f"Não fiz '{TOOL_LABELS.get(call.name, call.name).lower()}' sem a sua confirmação, senhor.")
+                else:
+                    result = await self.tools.call(call.name, call.args)
+                tainted = tainted or call.name in UNTRUSTED_SOURCES
                 results.append(result)
                 failed = isinstance(result, NotDone)
                 if failed:
