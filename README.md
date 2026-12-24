@@ -40,7 +40,7 @@ O reator mostra o que está acontecendo. As 60 marcas externas contam a sessão 
 
 | Área | Exemplos |
 | :--- | :--- |
-| Ambiente de trabalho | "Ativar modo estudo", "Sessão de foco de 50 minutos", "Volume em 30", "Pausar música", "Abrir o VS Code" |
+| Ambiente de trabalho | "Ativar modo estudo", "Sessão de foco de 50 minutos", "Volume em 30", "Pausar música", "Abrir o VS Code", "Abrir o site do g1", "Entrar no youtube.com" |
 | Obsidian | "Anote na inbox: revisar a API", "Me ajude a planejar o dia", "O que eu escrevi sobre Docker?", "Fechar o dia" |
 | Código | "O que foi alterado?", "Rode os testes", "Mude o título do README", "Faça o commit", "Faça o push" |
 | Infraestrutura | "Status dos containers", "O Postgres está respondendo?", "Reinicie o Redis" |

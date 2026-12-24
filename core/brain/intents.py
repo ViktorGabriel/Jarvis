@@ -10,14 +10,20 @@ import re
 import unicodedata
 from typing import Any, Callable, List, Optional, Tuple
 
+from core.system.app_launcher import DOMAIN
 from core.system.workspace_orchestrator import MODE_ALIASES
 
 
-def normalize(text: str) -> str:
-    """Minúsculas, sem acentos nem pontuação, e sem o vocativo ("Jarvis, ...")."""
+def normalize(text: str, address: bool = False) -> str:
+    """Minúsculas, sem acentos nem pontuação, e sem o vocativo ("Jarvis, ...").
+
+    Com address=True, mantém os sinais de um endereço web e junta o "ponto" falado.
+    """
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
     text = re.sub(r"\bj\.\s?a\.\s?r\.\s?v\.\s?i\.\s?s\b\.?", "jarvis", text)
-    text = re.sub(r"[^\w\s-]", " ", text)
+    if address:
+        text = re.sub(r"\s+ponto\s+", ".", text)
+    text = re.sub(r"[^\w\s./:?=&%#+~-]" if address else r"[^\w\s-]", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"^(?:(?:ei|oi|ola|hey|ok) )?jarvis\b ?", "", text)
     return re.sub(r" ?\b(?:por favor|jarvis)$", "", text).strip()
@@ -133,6 +139,30 @@ _RULES: List[Tuple[re.Pattern, Callable[[re.Match], Optional[Action]]]] = [
     ]
 ]
 
+# Sites: "abre o xvideos.com", "entra no site do g1", "acessa https://...".
+# Sem domínio nem a palavra "site", a frase segue para o modelo ("abre a calculadora").
+_SITE = re.compile(
+    r"^(?:abrir?|abra|abre|acessar?|acesse|acessa|entrar?|entre|entra|ir|va|vai)"
+    r" (?:(?:n[oa]|em|para|pro|pra|ao?) )?(?:[oa] |um |uma )?(?:(site|pagina)(?: d[oa]| de)? )?(.+)$"
+)
+# Nomes de arquivo parecem domínios ("main.py"); só viram site com a palavra "site"
+_FILE_EXTENSIONS = {
+    "py", "js", "ts", "tsx", "jsx", "md", "txt", "json", "yml", "yaml", "toml", "ini", "env",
+    "bat", "ps1", "exe", "log", "csv", "pdf", "png", "jpg", "html", "css", "cjs", "mjs",
+}
+
+
+def _website(text: str) -> Optional[Action]:
+    match = _SITE.match(normalize(text, address=True))
+    if not match:
+        return None
+    said_site, target = match[1], match[2].strip(" ./")
+    is_address = target.startswith(("http://", "https://")) or (
+        bool(DOMAIN.match(target)) and target.split("/")[0].rsplit(".", 1)[-1] not in _FILE_EXTENSIONS
+    )
+    return ("open_website", {"url": target}) if target and (said_site or is_address) else None
+
+
 _MIC_CHECK = re.compile(
     r"^(?:alo|testando|teste de (?:microfone|audio|som)"
     r"|(?:(?:voce|vc) )?(?:(?:esta|ta|consegue) )?me (?:ouve|ouvindo|ouvir|escuta|escutando|escutar))$"
@@ -160,7 +190,7 @@ def match_intent(text: str) -> Optional[Action]:
         found = action(match) if match else None
         if found:
             return found
-    return None
+    return _website(text)
 
 
 async def route(text: str, tools: Any) -> Optional[str]:
