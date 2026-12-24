@@ -131,3 +131,12 @@ npm run build
 ```
 
 Se algo não responder, veja `logs/jarvis.log`.
+
+### O Jarvis não me ouve?
+
+Com o Jarvis fechado (o microfone precisa estar livre), rode o diagnóstico de voz. Ele mede o
+ruído da sala, grava uma frase de teste, mostra o que o pré-filtro local entendeu e testa a fala:
+
+```powershell
+.\venv\Scripts\python -m core.diagnostics.voice
+```

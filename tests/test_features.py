@@ -1611,6 +1611,40 @@ def test_real_piper_voice_plays_and_stops(monkeypatch):
     assert sum(written) == 0
 
 
+# ── Diagnóstico de voz ───────────────────────────────────────────────────────
+def test_noise_measurement_reports_level_and_threshold():
+    import numpy as np
+    from core.diagnostics.voice import measure_noise
+    quiet = measure_noise(np.full(16000 * 2, 0.002, dtype=np.float32))
+    assert quiet["level"] < 2 and 5.0 <= quiet["threshold"] < 12 and quiet["verdict"] == "silenciosa"
+    loud = measure_noise(np.full(16000 * 2, 0.03, dtype=np.float32))
+    assert loud["threshold"] > 20 and loud["verdict"] == "barulhenta"
+
+
+def test_phrase_check_flags_a_voice_too_low_for_the_threshold():
+    import numpy as np
+    from core.diagnostics.voice import check_phrase
+    silent = np.zeros(16000 * 3, dtype=np.float32)
+    assert "não captou voz" in check_phrase(silent, threshold=8.0)["advice"]
+    speech = np.zeros(16000 * 3, dtype=np.float32)
+    speech[16000:32000] = 0.15 * np.sin(np.linspace(0, 2000, 16000))
+    good = check_phrase(speech, threshold=8.0)
+    assert good["peak"] > 20 and good["voiced_seconds"] >= 0.9 and good["advice"] == ""
+
+
+def test_voice_report_reads_well(monkeypatch):
+    from core.diagnostics.voice import format_report
+    text = format_report(
+        devices=["Microfone (Realtek)", "Headset (USB)"], default="Microfone (Realtek)",
+        noise={"level": 1.2, "threshold": 6.0, "verdict": "silenciosa"},
+        phrase={"peak": 35.0, "voiced_seconds": 1.4, "advice": ""}, heard="aves que horas são",
+        passes_filter=True, engine="piper",
+    )
+    assert "Microfone padrão: Microfone (Realtek)" in text and "2 microfones" in text
+    assert "limiar calibrado: 6,0" in text and "Vosk entendeu: \"aves que horas são\"" in text
+    assert "seguiria para o Gemini" in text and "Voz: Piper" in text
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig
