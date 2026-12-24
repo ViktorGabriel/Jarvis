@@ -1,0 +1,3 @@
+# Ferramentas de desenvolvimento e CI, fora do Jarvis instalado
+-r core/requirements.txt
+pytest==9.1.1

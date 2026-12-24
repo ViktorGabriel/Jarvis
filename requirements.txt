@@ -1,2 +1,2 @@
-# Usado pelo CI. A lista de dependências fica em core/requirements.txt.
--r core/requirements.txt
+# Usado pelo CI: dependências do núcleo (core/requirements.txt) e ferramentas de teste
+-r requirements-dev.txt
