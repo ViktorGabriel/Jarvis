@@ -128,6 +128,9 @@ npm run dev
 
 # Checagem de tipos e build de produção
 npm run build
+
+# Testes da interface (vitest + Testing Library)
+npm test
 ```
 
 Se algo não responder, veja `logs/jarvis.log`.
