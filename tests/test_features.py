@@ -1,6 +1,12 @@
 """Testes das melhorias: cada seção protege uma funcionalidade contra regressões."""
+import io
+import logging
 import re
 from pathlib import Path
+
+import pytest
+
+from core.config import config
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,3 +36,44 @@ def test_start_script_reinstalls_when_requirements_change():
     script = (ROOT / "start.bat").read_text(encoding="utf-8")
     assert "fc /b core\\requirements.txt venv\\requirements.installed" in script
     assert "copy /y core\\requirements.txt venv\\requirements.installed" in script
+
+
+# ── Logs ─────────────────────────────────────────────────────────────────────
+def test_logs_never_contain_the_api_key(monkeypatch):
+    from core.log_safety import RedactSecrets
+    key = "AIzaSyD" + "x" * 32
+    monkeypatch.setattr(config, "gemini_api_key", key)
+    out = io.StringIO()
+    handler = logging.StreamHandler(out)
+    handler.addFilter(RedactSecrets())
+    log = logging.getLogger("teste-segredos")
+    log.addHandler(handler)
+    try:
+        log.warning("falhou com a chave %s", key)
+        log.warning("GET https://generativelanguage.googleapis.com/v1/models?key=abc123&alt=json")
+        log.warning("outra chave AIzaSy" + "B" * 33)
+        try:
+            raise RuntimeError(f"erro com {key}")
+        except RuntimeError:
+            log.exception("com traceback")
+    finally:
+        log.removeHandler(handler)
+    text = out.getvalue()
+    assert key not in text and "abc123" not in text and "AIzaSy" + "B" * 33 not in text
+    assert text.count("[oculto]") >= 4
+
+
+def test_core_logging_uses_the_redaction_filter(monkeypatch, tmp_path):
+    from core import main
+    from core.log_safety import RedactSecrets
+    monkeypatch.setattr(main, "ROOT_DIR", tmp_path)
+    root = logging.getLogger()
+    before = list(root.handlers)
+    monkeypatch.setattr(root, "handlers", [])
+    try:
+        main.configure_logging()
+        assert root.handlers and all(any(isinstance(f, RedactSecrets) for f in h.filters) for h in root.handlers)
+    finally:
+        for h in root.handlers:
+            h.close()
+        root.handlers = before

@@ -24,6 +24,7 @@ from core.brain.voice_io import VoiceIO
 from core.engineering.diff_engine import WorkspaceFiles
 from core.engineering.docker_manager import DockerManager
 from core.engineering.git_assistant import GitAssistant
+from core.log_safety import RedactSecrets
 from core.governance.interceptor import SafetyInterceptor
 from core.obsidian.journal import JournalManager
 from core.obsidian.rag import VaultRAG
@@ -322,13 +323,16 @@ def configure_logging():
             stream.reconfigure(encoding="utf-8", errors="replace")
     log_dir = ROOT_DIR / "logs"
     log_dir.mkdir(exist_ok=True)
+    handlers = [
+        logging.StreamHandler(),
+        RotatingFileHandler(log_dir / "jarvis.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"),
+    ]
+    for handler in handlers:
+        handler.addFilter(RedactSecrets())
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
-        handlers=[
-            logging.StreamHandler(),
-            RotatingFileHandler(log_dir / "jarvis.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"),
-        ],
+        handlers=handlers,
     )
     # O HUD testa a porta antes de iniciar o núcleo, e isso não é um erro
     logging.getLogger("websockets.server").setLevel(logging.CRITICAL)
