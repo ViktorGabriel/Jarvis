@@ -23,6 +23,8 @@ src-tauri/target/
 logs/
 Machine/Logs/
 vault/
+data/
+models/
 
 # Sistema Operacional
 .DS_Store

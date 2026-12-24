@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import uuid
+from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Optional
@@ -279,9 +280,16 @@ class JarvisDaemon:
         await self.server.broadcast(EventType.SYSTEM_METRICS, metrics)
         return metrics
 
+    async def _announce_due_reminders(self, when: datetime):
+        for reminder in await asyncio.to_thread(self.brain.tools.reminders.pop_due, when):
+            AudioFeedback.play_alert()
+            await self._notify(f"Lembrete: {reminder.text}", "reminder")
+            await self._say(f"Senhor, lembrete: {reminder.text}.")
+
     async def _metrics_loop(self):
         while True:
             try:
+                await self._announce_due_reminders(datetime.now())
                 finished = self.focus.stop_if_expired()
                 if finished:
                     AudioFeedback.play_success()

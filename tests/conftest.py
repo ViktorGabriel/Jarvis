@@ -10,6 +10,7 @@ from core.system.audio_controller import AudioFeedback
 @pytest.fixture(autouse=True)
 def isolated_machine(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "obsidian_vault_path", tmp_path / "config_vault")
+    monkeypatch.setattr(config, "data_dir", tmp_path / "data")
     monkeypatch.setattr(config, "gemini_api_key", "")
 
     clipboard = {"text": ""}

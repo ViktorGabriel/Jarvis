@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUp, Info } from 'lucide-react';
+import { AlertTriangle, ArrowUp, BellRing, Info } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import type { Jarvis } from '../hooks/useJarvisSocket';
 import type { Message } from '../types';
@@ -13,12 +13,16 @@ const SUGGESTIONS = [
 function MessageRow({ message }: { message: Message }) {
   const { sender, text, time } = message;
 
-  if (sender === 'info' || sender === 'warning') {
-    const isWarning = sender === 'warning';
-    const Icon = isWarning ? AlertTriangle : Info;
+  if (sender === 'info' || sender === 'warning' || sender === 'reminder') {
+    const highlighted = sender !== 'info';
+    const [Icon, label] = {
+      info: [Info, 'Informação'],
+      warning: [AlertTriangle, 'Aviso'],
+      reminder: [BellRing, 'Lembrete'],
+    }[sender] as [typeof Info, string];
     return (
-      <li className={`flex gap-2.5 text-sm ${isWarning ? 'text-gold' : 'text-muted'}`}>
-        <Icon size={16} className="mt-1 shrink-0" aria-label={isWarning ? 'Aviso' : 'Informação'} />
+      <li className={`flex gap-2.5 text-sm ${highlighted ? 'text-gold' : 'text-muted'}`}>
+        <Icon size={16} className="mt-1 shrink-0" aria-label={label} />
         <p>
           {text} <time className="text-[13px] text-muted">{time}</time>
         </p>

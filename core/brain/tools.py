@@ -13,7 +13,8 @@ from urllib.parse import quote
 
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
-from core.system import file_finder, installed_apps, power, weather
+from core.system import file_finder, installed_apps, power, reminders, weather
+from core.system.reminders import ReminderStore
 from core.system import web_search as web
 from core.system.app_launcher import AppLauncher
 from core.system.audio_controller import AudioFeedback
@@ -34,6 +35,9 @@ TOOL_LABELS = {
     "computer_power": "Controlando o computador",
     "set_brightness": "Ajustando o brilho",
     "deep_work": "Atualizando a sessão de foco",
+    "set_reminder": "Criando lembrete",
+    "list_reminders": "Lendo os lembretes",
+    "cancel_reminder": "Cancelando lembrete",
     "find_files": "Procurando arquivos",
     "open_file": "Abrindo arquivo",
     "get_clipboard_content": "Lendo a área de transferência",
@@ -85,6 +89,7 @@ class ToolSet:
         self.sop_manager = sop_manager
         self.telemetry = telemetry
         self.files = files
+        self.reminders = ReminderStore(config.data_dir / "reminders.json")
 
     def functions(self) -> List[Callable]:
         return [getattr(self, name) for name in TOOL_LABELS]
@@ -325,6 +330,42 @@ class ToolSet:
         result = AppLauncher._open(str(target), target.name)
         return f"Abrindo {target.name}, senhor." if result["success"] else NotDone(
             f"Não consegui abrir {target.name}: {result.get('error')}.")
+
+    # ── Lembretes ────────────────────────────────────────────────────────────
+    def set_reminder(self, text: str, minutes: float = 0, at: str = "") -> str:
+        """Cria um lembrete ou timer. O Jarvis avisa por voz e no HUD na hora, mesmo depois de reiniciar.
+
+        Args:
+            text: O que lembrar, como 'tirar o café do fogo'. Para timer, 'Timer de 5 minutos'.
+            minutes: Daqui a quantos minutos. Use este ou 'at'.
+            at: Horário 'HH:MM' (hoje, ou amanhã se já passou) ou data e hora ISO 'AAAA-MM-DDTHH:MM'.
+        """
+        current = reminders.now()
+        when = reminders.parse_when(minutes=minutes, at=at, now=current)
+        if not text.strip() or when is None:
+            return "Quando devo lembrar, senhor? Diga em quantos minutos ou a que horas."
+        self.reminders.add(text, when)
+        moment = reminders.describe(when, current)
+        return f"Combinado, senhor. {moment[0].upper()}{moment[1:]} eu lembro: {text.strip()}."
+
+    def list_reminders(self) -> str:
+        """Lista os lembretes e timers pendentes."""
+        pending = self.reminders.pending()
+        if not pending:
+            return "Não há lembretes pendentes, senhor."
+        current = reminders.now()
+        return "Lembretes:\n" + "\n".join(f"- {reminders.describe(r.due_at, current)}: {r.text}" for r in pending)
+
+    def cancel_reminder(self, query: str = "") -> str:
+        """Cancela um lembrete ou timer.
+
+        Args:
+            query: Parte do texto do lembrete. Vazio cancela o próximo a vencer.
+        """
+        removed = self.reminders.cancel(query)
+        if not removed:
+            return f"Não há lembrete com '{query}', senhor." if query else "Não há lembretes pendentes, senhor."
+        return "Lembrete cancelado: " + ", ".join(r.text for r in removed) + "."
 
     def get_system_telemetry(self, metric: str = "summary") -> str:
         """Lê o uso atual de hardware do computador.

@@ -231,6 +231,59 @@ def _music(command: str) -> Optional[Action]:
     return "play_music", {"query": match["query"].strip()}
 
 
+# Lembretes: "me lembra em 20 minutos de X", "me lembra de X às 9h30", "timer de 5 minutos"
+_REMIND = r"(?:me )?(?:lembra|lembre|lembrar)(?: me)?"
+_DELAY = r"(?:em|daqui a|daqui) (?P<n>\d{1,4}) (?P<unit>segundos?|min|minutos?|h|horas?)"
+_CLOCK_AT = r"as (?P<hour>\d{1,2})(?: ?h| horas?)?(?: ?(?:e )?(?P<minute>\d{2})(?: minutos)?)?"
+_REMINDER_RULES = [
+    re.compile(rf"^{_REMIND} {_DELAY} (?:de |que )?(?P<text>.+)$"),
+    re.compile(rf"^{_REMIND} (?:de |que )?(?P<text>.+?) {_DELAY}$"),
+    re.compile(rf"^{_REMIND} {_CLOCK_AT} (?:de |que )?(?P<text>.+)$"),
+    re.compile(rf"^{_REMIND} (?:de |que )?(?P<text>.+?) {_CLOCK_AT}$"),
+]
+_TIMER = re.compile(
+    r"^(?:(?:criar?|crie|cria|iniciar?|inicie|inicia|colocar?|coloque|coloca|botar?|bote|bota) (?:um )?)?"
+    r"(?:timer|temporizador|cronometro) de (?P<n>\d{1,4}) (?P<unit>segundos?|min|minutos?|h|horas?)$"
+)
+_LIST_REMINDERS = re.compile(
+    r"^(?:quais (?:sao )?(?:os )?(?:meus )?lembretes|(?:meus|os) lembretes|listar? (?:os |meus )?lembretes"
+    r"|tenho (?:algum )?lembretes?)$"
+)
+_CANCEL_REMINDER = re.compile(
+    r"^(?:cancelar?|cancele|cancela|apagar?|apague|apaga) (?:o |um )?(?:lembrete|timer|temporizador|alarme)"
+    r"(?: (?:de|do|da|para|pra) (?P<query>.+))?$"
+)
+
+
+def _minutes(match: re.Match) -> float:
+    n, unit = int(match["n"]), match["unit"]
+    return n * 60 if unit.startswith("h") else n / 60 if unit.startswith("s") else n
+
+
+def _reminder(command: str) -> Optional[Action]:
+    timer = _TIMER.match(command)
+    if timer:
+        unit = timer["unit"]
+        label = "hora" if unit.startswith("h") else "segundo" if unit.startswith("s") else "minuto"
+        n = int(timer["n"])
+        return "set_reminder", {"text": f"Timer de {n} {label}{'s' if n > 1 else ''}", "minutes": _minutes(timer)}
+    if _LIST_REMINDERS.match(command):
+        return "list_reminders", {}
+    cancel = _CANCEL_REMINDER.match(command)
+    if cancel:
+        return "cancel_reminder", {"query": (cancel["query"] or "").strip()}
+    for rule in _REMINDER_RULES:
+        match = rule.match(command)
+        if match:
+            text = match["text"].strip()
+            if "n" in match.groupdict() and match["n"]:
+                return "set_reminder", {"text": text, "minutes": _minutes(match)}
+            hour, minute = int(match["hour"]), int(match["minute"] or 0)
+            if hour <= 23 and minute <= 59:
+                return "set_reminder", {"text": text, "at": f"{hour:02d}:{minute:02d}"}
+    return None
+
+
 _MIC_CHECK = re.compile(
     r"^(?:alo|testando|teste de (?:microfone|audio|som)"
     r"|(?:(?:voce|vc) )?(?:(?:esta|ta|consegue) )?me (?:ouve|ouvindo|ouvir|escuta|escutando|escutar))$"
@@ -258,7 +311,7 @@ def match_intent(text: str) -> Optional[Action]:
         found = action(match) if match else None
         if found:
             return found
-    return _weather(command) or _music(command) or _website(text)
+    return _reminder(command) or _weather(command) or _music(command) or _website(text)
 
 
 async def route(text: str, tools: Any) -> Optional[str]:

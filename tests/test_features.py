@@ -278,6 +278,110 @@ def test_found_files_open_but_programs_never_run(user_folders, isolated_machine)
     assert len(isolated_machine) == count
 
 
+# ── Lembretes e timers ───────────────────────────────────────────────────────
+from datetime import datetime, timedelta  # noqa: E402
+
+NOW = datetime(2026, 12, 24, 14, 0)
+
+
+def test_reminder_times_from_minutes_or_clock():
+    from core.system.reminders import parse_when
+    assert parse_when(minutes=20, now=NOW) == NOW + timedelta(minutes=20)
+    assert parse_when(at="15:30", now=NOW) == datetime(2026, 12, 24, 15, 30)
+    assert parse_when(at="9:00", now=NOW) == datetime(2026, 12, 25, 9, 0)   # já passou: amanhã
+    assert parse_when(at="2026-12-31T23:59", now=NOW) == datetime(2026, 12, 31, 23, 59)
+    assert parse_when(now=NOW) is None and parse_when(at="meio-dia", now=NOW) is None
+
+
+def test_reminders_survive_a_restart_and_fire_once(tmp_path):
+    from core.system.reminders import ReminderStore
+    path = tmp_path / "reminders.json"
+    store = ReminderStore(path)
+    store.add("tirar o café", NOW + timedelta(minutes=5))
+    store.add("reunião", NOW + timedelta(hours=2))
+
+    reopened = ReminderStore(path)                      # Jarvis reiniciado
+    assert [r.text for r in reopened.pending()] == ["tirar o café", "reunião"]
+    assert reopened.pop_due(NOW) == []
+    assert [r.text for r in reopened.pop_due(NOW + timedelta(minutes=6))] == ["tirar o café"]
+    assert reopened.pop_due(NOW + timedelta(minutes=7)) == []
+    assert [r.text for r in ReminderStore(path).pending()] == ["reunião"]
+
+
+def test_reminders_can_be_cancelled_by_text(tmp_path):
+    from core.system.reminders import ReminderStore
+    store = ReminderStore(tmp_path / "r.json")
+    store.add("ligar para o João", NOW + timedelta(hours=1))
+    store.add("Timer de 5 minutos", NOW + timedelta(minutes=5))
+    assert [r.text for r in store.cancel("joao")] == ["ligar para o João"]
+    assert [r.text for r in store.cancel("")] == ["Timer de 5 minutos"]   # vazio: o próximo
+    assert store.pending() == []
+
+
+def test_corrupted_reminder_file_does_not_stop_the_assistant(tmp_path):
+    from core.system.reminders import ReminderStore
+    path = tmp_path / "r.json"
+    path.write_text("{isto não é json", encoding="utf-8")
+    store = ReminderStore(path)
+    assert store.pending() == []
+    store.add("novo", NOW)
+    assert len(ReminderStore(path).pending()) == 1
+
+
+def test_reminder_tools(tmp_path, monkeypatch):
+    from core.system import reminders
+    from core.system.reminders import ReminderStore
+    monkeypatch.setattr(reminders, "now", lambda: NOW)
+    tools = _tools()
+    tools.reminders = ReminderStore(tmp_path / "r.json")
+    assert tools.set_reminder("tirar o café", minutes=20) == "Combinado, senhor. Às 14:20 eu lembro: tirar o café."
+    assert tools.set_reminder("reunião", at="09:30") == "Combinado, senhor. Amanhã às 09:30 eu lembro: reunião."
+    assert "Quando devo lembrar" in tools.set_reminder("algo")
+    listing = tools.list_reminders()
+    assert "14:20" in listing and "tirar o café" in listing and "amanhã às 09:30" in listing
+    assert tools.cancel_reminder("café") == "Lembrete cancelado: tirar o café."
+    assert "Não há lembrete" in tools.cancel_reminder("dentista")
+
+
+def test_due_reminders_are_spoken_and_shown(tmp_path, monkeypatch):
+    import asyncio
+    from core.main import JarvisDaemon
+    from core.system.reminders import ReminderStore
+    store = ReminderStore(tmp_path / "r.json")
+    store.add("tirar o café", NOW - timedelta(seconds=1))
+    store.add("depois", NOW + timedelta(hours=1))
+    daemon = JarvisDaemon.__new__(JarvisDaemon)
+    daemon.brain = type("B", (), {"tools": type("T", (), {"reminders": store})()})()
+    shown, spoken = [], []
+
+    async def notify(message, level="info"):
+        shown.append((message, level))
+
+    async def say(text):
+        spoken.append(text)
+    daemon._notify, daemon._say = notify, say
+    asyncio.run(daemon._announce_due_reminders(NOW))
+    assert shown == [("Lembrete: tirar o café", "reminder")]
+    assert spoken == ["Senhor, lembrete: tirar o café."]
+    assert [r.text for r in store.pending()] == ["depois"]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("me lembra em 20 minutos de tirar o café", ("set_reminder", {"text": "tirar o cafe", "minutes": 20})),
+    ("Jarvis, me lembre de ligar para o João daqui a 2 horas", ("set_reminder", {"text": "ligar para o joao", "minutes": 120})),
+    ("me lembra às 15h de buscar as crianças", ("set_reminder", {"text": "buscar as criancas", "at": "15:00"})),
+    ("me lembra de pagar a conta às 9h30", ("set_reminder", {"text": "pagar a conta", "at": "09:30"})),
+    ("timer de 5 minutos", ("set_reminder", {"text": "Timer de 5 minutos", "minutes": 5})),
+    ("cria um temporizador de 1 hora", ("set_reminder", {"text": "Timer de 1 hora", "minutes": 60})),
+    ("quais são os meus lembretes?", ("list_reminders", {})),
+    ("cancela o timer", ("cancel_reminder", {"query": ""})),
+    ("cancelar o lembrete do café", ("cancel_reminder", {"query": "cafe"})),
+])
+def test_reminder_shortcuts(text, expected):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == expected
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

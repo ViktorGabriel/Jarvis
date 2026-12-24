@@ -48,6 +48,9 @@ class JarvisConfig(BaseModel):
     wake_word: str = Field(default_factory=lambda: _env("WAKE_WORD", "jarvis").lower())
     sample_rate: int = Field(default=16000)
 
+    # Dados do Jarvis (lembretes, histórico, caches), fora do git
+    data_dir: Path = Field(default_factory=lambda: Path(_env("JARVIS_DATA_DIR", str(BASE_DIR / "data"))))
+
     # Cidade usada quando a pergunta sobre o clima não diz qual
     home_city: str = Field(default_factory=lambda: _env("HOME_CITY"))
 

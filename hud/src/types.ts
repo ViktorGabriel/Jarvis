@@ -57,7 +57,7 @@ export interface DiffPreview {
 
 export interface Message {
   id: string;
-  sender: 'user' | 'jarvis' | 'info' | 'warning';
+  sender: 'user' | 'jarvis' | 'info' | 'warning' | 'reminder';
   text: string;
   time: string;
 }
