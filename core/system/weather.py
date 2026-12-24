@@ -9,6 +9,8 @@ from typing import Any, Dict, Optional
 
 import httpx
 
+from core.system.cache import cached
+
 logger = logging.getLogger("Weather")
 
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
@@ -62,6 +64,7 @@ def _region(place: Dict[str, Any]) -> str:
     return place.get("country") or place.get("admin1", "")
 
 
+@cached(seconds=24 * 3600, key=lambda query: _plain(query))
 def _find_city(query: str) -> Optional[Dict[str, Any]]:
     """Primeiro resultado (o mais populoso). Com "Cidade, UF" ou "Cidade, País", filtra por eles."""
     name, _, region = query.partition(",")
@@ -75,6 +78,18 @@ def _find_city(query: str) -> Optional[Dict[str, Any]]:
                           _plain(p.get("country_code", "")), _plain(_region(p))}
         ]
     return places[0] if places else None
+
+
+@cached(seconds=10 * 60)  # o Open-Meteo atualiza a cada 15 min
+def _forecast(latitude: float, longitude: float) -> Dict[str, Any]:
+    return _get(FORECAST_URL, {
+        "latitude": latitude,
+        "longitude": longitude,
+        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        "timezone": "auto",
+        "forecast_days": FORECAST_DAYS,
+    })
 
 
 def _degrees(value: float) -> str:
@@ -98,14 +113,7 @@ def report(city: str, days_ahead: int = 0) -> str:
         place = _find_city(city)
         if not place:
             return f"Não encontrei a cidade '{city}', senhor. Pode dizer o estado ou o país junto?"
-        data = _get(FORECAST_URL, {
-            "latitude": place["latitude"],
-            "longitude": place["longitude"],
-            "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
-            "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-            "timezone": "auto",
-            "forecast_days": FORECAST_DAYS,
-        })
+        data = _forecast(place["latitude"], place["longitude"])
     except (httpx.HTTPError, ValueError) as e:
         logger.warning(f"Open-Meteo indisponível: {e}")
         return f"Não consegui consultar o clima agora, senhor: {e}"

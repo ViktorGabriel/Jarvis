@@ -578,6 +578,58 @@ def test_exchange_rate_shortcuts(text, expected):
     assert match_intent(text) == expected
 
 
+# ── Cache das consultas ──────────────────────────────────────────────────────
+def test_cached_results_expire_and_failures_are_not_cached(monkeypatch):
+    from core.system import cache
+    clock = [100.0]
+    monkeypatch.setattr(cache, "_clock", lambda: clock[0])
+    calls = []
+
+    @cache.cached(seconds=60)
+    def fetch(key):
+        calls.append(key)
+        if key == "ruim":
+            raise ValueError("falhou")
+        return f"valor {key}"
+
+    assert fetch("a") == fetch("a") == "valor a" and calls == ["a"]
+    clock[0] += 61
+    fetch("a")
+    assert calls == ["a", "a"]
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            fetch("ruim")
+    assert calls.count("ruim") == 2
+    cache.clear_all()
+    fetch("a")
+    assert calls.count("a") == 3
+
+
+def test_repeated_questions_do_not_call_the_apis_again(rates, open_meteo_api):
+    _tools().get_exchange_rate("dolar")
+    _tools().get_exchange_rate("dólares", amount=10)
+    assert len(rates) == 1
+    _tools().get_weather("Contagem")
+    _tools().get_weather("contagem", days_ahead=1)
+    assert len(open_meteo_api) == 2  # uma busca da cidade e uma previsão
+
+
+@pytest.fixture
+def open_meteo_api(monkeypatch):
+    from core.system import weather
+    asked = []
+    geo = {"results": [{"name": "Contagem", "admin1": "Minas Gerais", "country": "Brasil", "country_code": "BR",
+                        "latitude": -19.9, "longitude": -44.0}]}
+    forecast = {
+        "current": {"temperature_2m": 24, "apparent_temperature": 25, "relative_humidity_2m": 60,
+                    "weather_code": 0, "wind_speed_10m": 5},
+        "daily": {"time": ["2026-12-24", "2026-12-25"], "weather_code": [0, 0], "temperature_2m_min": [17, 18],
+                  "temperature_2m_max": [28, 29], "precipitation_probability_max": [10, 10]},
+    }
+    monkeypatch.setattr(weather, "_get", lambda url, params: asked.append(url) or (geo if "geocoding" in url else forecast))
+    return asked
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

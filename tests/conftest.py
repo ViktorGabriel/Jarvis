@@ -4,7 +4,7 @@ import pytest
 
 from core.config import config
 from core.system.app_launcher import AppLauncher
-from core.system import quotes, weather, web_search
+from core.system import cache, quotes, weather, web_search
 from core.system.audio_controller import AudioFeedback
 
 
@@ -19,6 +19,7 @@ def isolated_machine(monkeypatch, tmp_path):
         raise RuntimeError("rede bloqueada nos testes: simule a resposta da API")
     for module in (weather, web_search, quotes):
         monkeypatch.setattr(module, "_get", offline)
+    cache.clear_all()  # um teste não vê o que outro consultou
 
     clipboard = {"text": ""}
     monkeypatch.setattr(pyperclip, "copy", lambda text: clipboard.update(text=text))

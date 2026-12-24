@@ -423,7 +423,8 @@ def test_weather_aliases_and_honest_failures(open_meteo, monkeypatch):
     monkeypatch.setattr(config, "home_city", "Contagem")
     assert tools.get_weather("").startswith("Em Contagem (MG)")
 
-    from core.system import weather
+    from core.system import cache, weather
+    cache.clear_all()  # Contagem acabou de ser consultada: sem limpar, o cache responderia
     monkeypatch.setattr(weather, "_get", lambda url, params: (_ for _ in ()).throw(httpx.ConnectError("sem rede")))
     assert "Não consegui consultar o clima" in tools.get_weather("Contagem")
 

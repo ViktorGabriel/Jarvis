@@ -5,6 +5,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import httpx
 
+from core.system.cache import cached
+
 logger = logging.getLogger("Quotes")
 
 API_URL = "https://economia.awesomeapi.com.br/json/last"
@@ -51,6 +53,7 @@ def _number(value: float) -> str:
     return f"{value:g}".replace(".", ",")
 
 
+@cached(seconds=60)
 def rate(code: str) -> Tuple[float, float]:
     """(cotação de compra em reais, variação percentual do dia)."""
     data = _get(f"{API_URL}/{code}-BRL")[f"{code}BRL"]

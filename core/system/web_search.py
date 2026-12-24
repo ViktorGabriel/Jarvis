@@ -18,6 +18,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from core.system.cache import cached
+
 logger = logging.getLogger("WebSearch")
 
 NEWS_URL = "https://news.google.com/rss/search"
@@ -51,6 +53,7 @@ def _items(feed: str) -> List[ET.Element]:
     return list(ET.fromstring(feed.encode("utf-8")).iter("item"))
 
 
+@cached(seconds=10 * 60, key=lambda query: query.lower())
 def _news(query: str) -> List[str]:
     feed = _get(NEWS_URL, {"q": query, "hl": "pt-BR", "gl": "BR", "ceid": "BR:pt-419"})
     dated = []
@@ -65,6 +68,7 @@ def _news(query: str) -> List[str]:
     return [f"- {title}" + (f" ({when:%d/%m/%Y})" if when else "") for when, title in dated[:MAX_NEWS]]
 
 
+@cached(seconds=10 * 60, key=lambda query: query.lower())
 def _pages(query: str) -> List[str]:
     feed = _get(BING_URL, {"format": "rss", "q": query, "setlang": "pt-BR", "cc": "BR"})
     wanted = _words(query)
