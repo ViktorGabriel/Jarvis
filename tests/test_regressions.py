@@ -482,7 +482,7 @@ def test_announced_search_without_a_tool_call_is_carried_out(tmp_path, monkeypat
         _response(calls=[("web_search", {"query": "cotação do dólar"})]),
         _response("O dólar está em R$ 5,66, senhor."),
     ])
-    reply = asyncio.run(brain.process_user_intent("quanto está o dólar?"))["reply"]
+    reply = asyncio.run(brain.process_user_intent("como fechou a bolsa hoje?"))["reply"]
     assert searched == ["cotação do dólar"] and reply == "O dólar está em R$ 5,66, senhor."
 
 

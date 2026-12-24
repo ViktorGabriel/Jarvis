@@ -14,7 +14,7 @@ from urllib.parse import quote
 from core.config import config
 from core.engineering.runner import TestAndLintRunner, is_test_command
 from core.obsidian.memory import LongTermMemory
-from core.system import file_finder, installed_apps, power, reminders, weather
+from core.system import file_finder, installed_apps, power, quotes, reminders, weather
 from core.system.reminders import ReminderStore
 from core.system import web_search as web
 from core.system.app_launcher import AppLauncher
@@ -30,6 +30,7 @@ TOOL_LABELS = {
     "open_website": "Abrindo site",
     "get_weather": "Consultando o clima",
     "web_search": "Pesquisando na web",
+    "get_exchange_rate": "Consultando a cotação",
     "play_music": "Procurando no Spotify",
     "media_control": "Controlando a música",
     "volume": "Ajustando o volume",
@@ -172,6 +173,15 @@ class ToolSet:
         if not city:
             return "De qual cidade, senhor?"
         return weather.report(city, int(days_ahead))
+
+    def get_exchange_rate(self, currency: str, amount: float = 1) -> str:
+        """Cotação atual de uma moeda em reais e, se pedido, a conversão de um valor. Mais rápido que web_search para moedas.
+
+        Args:
+            currency: 'dólar', 'euro', 'libra', 'bitcoin', 'ethereum', 'iene', 'peso argentino' ou 'dólar canadense'.
+            amount: Quantia a converter para reais. 1 para só a cotação.
+        """
+        return quotes.describe(currency, float(amount or 1))
 
     def web_search(self, query: str) -> str:
         """Pesquisa na internet e devolve trechos de páginas e manchetes recentes. Use para notícias, cotações, resultados, preços, horários e qualquer fato atual ou que você não saiba com certeza.

@@ -4,6 +4,7 @@ import pytest
 
 from core.config import config
 from core.system.app_launcher import AppLauncher
+from core.system import quotes, weather, web_search
 from core.system.audio_controller import AudioFeedback
 
 
@@ -12,6 +13,12 @@ def isolated_machine(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "obsidian_vault_path", tmp_path / "config_vault")
     monkeypatch.setattr(config, "data_dir", tmp_path / "data")
     monkeypatch.setattr(config, "gemini_api_key", "")
+
+    # Nenhum teste depende da internet: quem precisa de uma API simula a resposta
+    def offline(*args, **kwargs):
+        raise RuntimeError("rede bloqueada nos testes: simule a resposta da API")
+    for module in (weather, web_search, quotes):
+        monkeypatch.setattr(module, "_get", offline)
 
     clipboard = {"text": ""}
     monkeypatch.setattr(pyperclip, "copy", lambda text: clipboard.update(text=text))

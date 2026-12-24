@@ -526,6 +526,58 @@ def test_memory_shortcuts(text, expected):
     assert match_intent(text) == expected
 
 
+# ── Cotações ─────────────────────────────────────────────────────────────────
+_RATES = {
+    "USDBRL": {"code": "USD", "bid": "5.6487", "pctChange": "0.060229", "create_date": "2026-12-24 09:30:30"},
+    "BTCBRL": {"code": "BTC", "bid": "512345.678", "pctChange": "-2.5", "create_date": "2026-12-24 09:30:30"},
+}
+
+
+@pytest.fixture
+def rates(monkeypatch):
+    from core.system import quotes
+    asked = []
+
+    def fake_get(url):
+        asked.append(url)
+        pair = url.rsplit("/", 1)[-1].replace("-", "")
+        return {pair: _RATES[pair]} if pair in _RATES else {}
+    monkeypatch.setattr(quotes, "_get", fake_get)
+    return asked
+
+
+def test_exchange_rate_is_spoken_in_reais(rates):
+    reply = _tools().get_exchange_rate("dólar")
+    assert reply == "O dólar está em R$ 5,65, alta de 0,06% hoje."
+    assert rates[-1].endswith("/json/last/USD-BRL")
+
+
+def test_amounts_are_converted_and_big_values_formatted(rates):
+    assert _tools().get_exchange_rate("USD", amount=100) == "100 dólares são R$ 564,87. O dólar está em R$ 5,65, alta de 0,06% hoje."
+    assert _tools().get_exchange_rate("bitcoin") == "O bitcoin está em R$ 512.345,68, queda de 2,50% hoje."
+
+
+def test_unknown_currency_and_api_failure(rates, monkeypatch):
+    import httpx
+    from core.system import quotes
+    assert "Não conheço a moeda" in _tools().get_exchange_rate("tostão")
+    monkeypatch.setattr(quotes, "_get", lambda url: (_ for _ in ()).throw(httpx.ConnectError("sem rede")))
+    assert "Não consegui consultar a cotação" in _tools().get_exchange_rate("dolar")
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("cotação do dólar", ("get_exchange_rate", {"currency": "dolar"})),
+    ("qual a cotação do euro hoje?", ("get_exchange_rate", {"currency": "euro"})),
+    ("quanto está o bitcoin?", ("get_exchange_rate", {"currency": "bitcoin"})),
+    ("dólar hoje", ("get_exchange_rate", {"currency": "dolar"})),
+    ("quanto é 100 dólares em reais?", ("get_exchange_rate", {"currency": "dolares", "amount": 100.0})),
+    ("quanto são 2,5 bitcoins em reais", ("get_exchange_rate", {"currency": "bitcoins", "amount": 2.5})),
+])
+def test_exchange_rate_shortcuts(text, expected):
+    from core.brain.intents import match_intent
+    assert match_intent(text) == expected
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig

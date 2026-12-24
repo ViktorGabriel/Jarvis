@@ -12,6 +12,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from core.system.app_launcher import DOMAIN
 from core.system.installed_apps import WINDOWS_TOOLS
+from core.system.quotes import CURRENCIES
 from core.system.workspace_orchestrator import MODE_ALIASES
 
 
@@ -302,6 +303,27 @@ def _memory(text: str) -> Optional[Action]:
     return ("forget_fact", {"query": forget[1].strip()}) if forget else None
 
 
+# Cotações: "cotação do dólar", "quanto está o bitcoin?", "quanto é 100 dólares em reais?"
+_CURRENCY = "|".join(sorted(CURRENCIES, key=len, reverse=True))
+_QUOTE_RULES = [
+    re.compile(rf"^(?:qual (?:e |a |o )?)?(?:a |o )?(?:cotacao|valor|preco) d[oae] (?P<cur>{_CURRENCY})(?: hoje| agora)?$"),
+    re.compile(rf"^quanto (?:esta|ta|custa|vale) (?:o |a |um |uma )?(?P<cur>{_CURRENCY})(?: hoje| agora)?$"),
+    re.compile(rf"^(?:o |a )?(?P<cur>{_CURRENCY}) hoje$"),
+    re.compile(rf"^quanto (?:e|da|sao|vale|valem|fica|ficam) (?P<n>\d+(?: \d+)?) (?P<cur>{_CURRENCY}) em reais$"),
+]
+
+
+def _quote(command: str) -> Optional[Action]:
+    for rule in _QUOTE_RULES:
+        match = rule.match(command)
+        if match:
+            args = {"currency": match["cur"]}
+            if "n" in match.groupdict():
+                args["amount"] = float(match["n"].replace(" ", "."))  # "2,5" vira "2 5" na normalização
+            return "get_exchange_rate", args
+    return None
+
+
 _MIC_CHECK = re.compile(
     r"^(?:alo|testando|teste de (?:microfone|audio|som)"
     r"|(?:(?:voce|vc) )?(?:(?:esta|ta|consegue) )?me (?:ouve|ouvindo|ouvir|escuta|escutando|escutar))$"
@@ -342,7 +364,8 @@ def match_intent(text: str) -> Optional[Action]:
         found = action(match) if match else None
         if found:
             return found
-    return _reminder(command) or _memory(text) or _weather(command) or _music(command) or _website(text)
+    return (_reminder(command) or _memory(text) or _weather(command) or _quote(command)
+            or _music(command) or _website(text))
 
 
 async def route(text: str, tools: Any) -> Optional[str]:
