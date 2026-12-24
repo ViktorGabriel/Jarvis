@@ -1796,6 +1796,101 @@ def test_docker_off_is_reported_with_what_to_do(monkeypatch):
     assert reply.startswith("O Docker está desligado no momento, senhor.")
 
 
+# ── Git push de verdade (contra um repositório local, nunca o remoto real) ───
+@pytest.fixture
+def repo_with_remote(tmp_path):
+    import subprocess
+
+    def git(*args, cwd):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    remote, work = tmp_path / "remoto.git", tmp_path / "projeto"
+    git("init", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    git("init", "-b", "main", str(work), cwd=tmp_path)
+    for key, value in (("user.name", "Teste"), ("user.email", "teste@example.invalid"), ("commit.gpgsign", "false")):
+        git("config", key, value, cwd=work)
+    (work / "nota.txt").write_text("olá\n", encoding="utf-8")
+    git("add", ".", cwd=work)
+    git("commit", "-m", "primeiro", cwd=work)
+    git("remote", "add", "origin", str(remote), cwd=work)
+    return work, remote
+
+
+class _Gate:
+    def __init__(self, allow):
+        self.allow, self.asked = allow, []
+
+    async def guard_command(self, command, description=""):
+        self.asked.append(command)
+        return self.allow
+
+
+def _remote_head(remote):
+    import subprocess
+    res = subprocess.run(["git", "--git-dir", str(remote), "rev-parse", "--verify", "-q", "refs/heads/main"], capture_output=True, text=True)
+    return res.stdout.strip() or None
+
+
+def test_push_waits_for_approval_and_sends_nothing_when_refused(repo_with_remote):
+    import asyncio
+    from core.engineering.git_assistant import GitAssistant
+    work, remote = repo_with_remote
+    gate = _Gate(allow=False)
+    result = asyncio.run(GitAssistant(work, gate).push("origin", "main"))
+    assert gate.asked == ["git push origin main"]
+    assert result["success"] is False and _remote_head(remote) is None
+
+
+def test_approved_push_reaches_the_remote(repo_with_remote):
+    import asyncio
+    import subprocess
+    from core.engineering.git_assistant import GitAssistant
+    work, remote = repo_with_remote
+    result = asyncio.run(GitAssistant(work, _Gate(allow=True)).push("origin", "main"))
+    local = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True).stdout.strip()
+    assert result["success"] is True and "origin/main" in result["reply"]
+    assert _remote_head(remote) == local
+
+
+def test_push_to_a_missing_remote_fails_without_hanging(repo_with_remote):
+    import asyncio
+    from core.engineering.git_assistant import GitAssistant
+    work, _ = repo_with_remote
+    result = asyncio.run(GitAssistant(work, _Gate(allow=True)).push("nao-existe", "main"))
+    assert result["success"] is False and result["reply"].startswith("Falha ao enviar código")
+
+
+# ── Workspaces ───────────────────────────────────────────────────────────────
+KNOWN_WORKSPACE_APPS = {"vscode", "obsidian", "terminal", "browser", "spotify"}
+KNOWN_PROFILE_KEYS = {"name", "description", "apps", "urls", "spotify_action", "speech_reply", "volume_level",
+                      "deep_work", "deep_work_minutes", "pause_media", "stop_deep_work"}
+
+
+def test_workspace_profiles_only_use_what_the_orchestrator_knows():
+    """Um app ou opção com erro de digitação no workspaces.json falharia só na hora de usar."""
+    import json
+    from core.system.workspace_orchestrator import MODE_ALIASES
+    profiles = json.loads((ROOT / "core/system/workspaces.json").read_text(encoding="utf-8"))
+    assert set(MODE_ALIASES.values()) <= set(profiles)                      # todo apelido leva a um modo
+    for key, profile in profiles.items():
+        assert set(profile) <= KNOWN_PROFILE_KEYS, (key, set(profile) - KNOWN_PROFILE_KEYS)
+        assert set(profile.get("apps", [])) <= KNOWN_WORKSPACE_APPS, key
+        assert 0 <= profile.get("volume_level", 50) <= 100
+        assert all(url.startswith("https://") for url in profile.get("urls", []))
+
+
+def test_hud_workspace_buttons_match_the_profiles():
+    """Os botões do HUD descrevem os modos; um modo renomeado não pode deixar botão órfão."""
+    import json
+    from core.brain import intents
+    profiles = json.loads((ROOT / "core/system/workspaces.json").read_text(encoding="utf-8"))
+    panel = (ROOT / "hud/src/components/ToolsPanel.tsx").read_text(encoding="utf-8")
+    commands = re.findall(r"command: '([^']+)'", panel)
+    assert len(commands) == len(profiles)
+    for command in commands:
+        match = intents.match_intent(command)
+        assert match and match[0] == "activate_workspace", command
+
+
 # ── Modelos ──────────────────────────────────────────────────────────────────
 def test_fallback_models_come_from_the_env(monkeypatch):
     from core.config import JarvisConfig
